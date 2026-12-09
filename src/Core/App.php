@@ -30,6 +30,16 @@ class App
         $match = $this->router->match($request->method, $request->path);
 
         if ($match === null) {
+            // Not an API route: if the built React SPA is present, hand it the
+            // request so client-side routing (e.g. a direct link to /erp/dashboard)
+            // works instead of getting a JSON 404 - mirrors the Node server's
+            // "serve index.html for anything unmatched" fallback.
+            $indexHtml = dirname(__DIR__, 2) . '/public/index.html';
+            if ($method === 'GET' && !str_starts_with($request->path, '/api/') && is_file($indexHtml)) {
+                header('Content-Type: text/html; charset=utf-8');
+                readfile($indexHtml);
+                return;
+            }
             Response::json(['error' => 'Not found'], 404);
             return;
         }

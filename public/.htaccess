@@ -1,3 +1,14 @@
+# Re-allows access here, overriding the project root's blanket "deny" (the
+# root .htaccess locks out src/, vendor/, .env, etc. - only this folder, the
+# app's actual front door, should ever be reachable over HTTP).
+<IfModule mod_authz_core.c>
+    Require all granted
+</IfModule>
+<IfModule !mod_authz_core.c>
+    Order allow,deny
+    Allow from all
+</IfModule>
+
 RewriteEngine On
 
 # Serve an existing file (uploaded images, the built frontend's assets) as-is.
