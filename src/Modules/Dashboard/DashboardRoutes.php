@@ -3,11 +3,13 @@
 namespace App\Modules\Dashboard;
 
 use App\Core\Router;
+use App\Middleware\RequireCatalogAuth;
 
 class DashboardRoutes
 {
     public static function register(Router $router): void
     {
-        $router->get('/api/dashboard', [new DashboardController(), 'show']);
+        $auth = [[RequireCatalogAuth::class, 'handle']];
+        $router->get('/api/dashboard', [new DashboardController(), 'show'], $auth);
     }
 }

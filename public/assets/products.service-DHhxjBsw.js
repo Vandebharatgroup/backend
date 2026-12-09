@@ -1,0 +1,1 @@
+import{d as o}from"./index-CTVF7I0h.js";const r={getAll:()=>o.get("/products"),create:t=>o.post("/products",t),update:(t,s)=>o.put(`/products/${t}`,s),remove:t=>o.del(`/products/${t}`),adjustStock:(t,s)=>o.post(`/products/${t}/adjust-stock`,s)};export{r as P};

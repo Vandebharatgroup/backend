@@ -7,13 +7,27 @@ namespace Tests\Support;
 // classes directly.
 class Api
 {
+    // Set once per test by Tests\TestCase::setUp() to a valid admin's bearer
+    // token (or to [] for the catalog test classes, which build their own
+    // headers explicitly per call since they test both authenticated and
+    // unauthenticated requests in the same file). Falls back into any call
+    // that doesn't supply its own $headers, so the ~15 ERP test files that
+    // always want an authenticated request needed no per-call changes once
+    // every ERP endpoint started requiring a login.
+    public static array $autoAuthHeaders = [];
+
+    private static function mergeHeaders(array $headers): array
+    {
+        return $headers ?: self::$autoAuthHeaders;
+    }
+
     private static function request(string $method, string $path, ?array $json = null, array $headers = []): array
     {
         $ch = curl_init(TEST_SERVER_BASE . $path);
         $opts = [
             CURLOPT_CUSTOMREQUEST => $method,
             CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_HTTPHEADER => array_merge(['Content-Type: application/json'], $headers),
+            CURLOPT_HTTPHEADER => array_merge(['Content-Type: application/json'], self::mergeHeaders($headers)),
         ];
         if ($json !== null) $opts[CURLOPT_POSTFIELDS] = json_encode($json);
         curl_setopt_array($ch, $opts);
@@ -57,7 +71,7 @@ class Api
             CURLOPT_CUSTOMREQUEST => $method,
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_POSTFIELDS => $body,
-            CURLOPT_HTTPHEADER => $headers,
+            CURLOPT_HTTPHEADER => self::mergeHeaders($headers),
         ]);
         $responseBody = curl_exec($ch);
         $status = curl_getinfo($ch, CURLINFO_HTTP_CODE);

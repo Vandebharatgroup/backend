@@ -8,6 +8,8 @@ use Tests\TestCase;
 
 class CatalogBootstrapTest extends TestCase
 {
+    protected bool $autoAuth = false;
+
     public function test_returns_empty_but_well_shaped_bootstrap_data_for_a_fresh_shop(): void
     {
         $res = Api::get('/api/catalog/bootstrap');

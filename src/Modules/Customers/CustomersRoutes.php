@@ -5,11 +5,13 @@ namespace App\Modules\Customers;
 use App\Core\Router;
 use App\Modules\Shared\SimpleCrudController;
 use App\Support\CaseConvert;
+use App\Middleware\RequireCatalogAuth;
 
 class CustomersRoutes
 {
     public static function register(Router $router): void
     {
+        $auth = [[RequireCatalogAuth::class, 'handle']];
         // customers.group_name is exposed to the frontend as "group"
         $fromRow = function (array $row) {
             $c = CaseConvert::camelize($row);
@@ -35,9 +37,9 @@ class CustomersRoutes
             'notes' => $b['notes'] ?? null,
         ], $fromRow);
 
-        $router->get('/api/customers', [$ctrl, 'index']);
-        $router->post('/api/customers', [$ctrl, 'store']);
-        $router->put('/api/customers/:id', [$ctrl, 'update']);
-        $router->delete('/api/customers/:id', [$ctrl, 'destroy']);
+        $router->get('/api/customers', [$ctrl, 'index'], $auth);
+        $router->post('/api/customers', [$ctrl, 'store'], $auth);
+        $router->put('/api/customers/:id', [$ctrl, 'update'], $auth);
+        $router->delete('/api/customers/:id', [$ctrl, 'destroy'], $auth);
     }
 }

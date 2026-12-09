@@ -8,6 +8,8 @@ use Tests\TestCase;
 
 class CatalogAuthTest extends TestCase
 {
+    protected bool $autoAuth = false;
+
     public function test_logs_in_with_correct_credentials_and_can_fetch_me(): void
     {
         $admin = CatalogAuthSeed::createAdmin('owner@example.com', 'super-secret-password');

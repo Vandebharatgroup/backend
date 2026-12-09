@@ -8,6 +8,8 @@ use Tests\TestCase;
 
 class CatalogProductsTest extends TestCase
 {
+    protected bool $autoAuth = false;
+
     private const TINY_PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
 
     private function authHeader(): array

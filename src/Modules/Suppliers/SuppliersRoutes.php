@@ -4,11 +4,13 @@ namespace App\Modules\Suppliers;
 
 use App\Core\Router;
 use App\Modules\Shared\SimpleCrudController;
+use App\Middleware\RequireCatalogAuth;
 
 class SuppliersRoutes
 {
     public static function register(Router $router): void
     {
+        $auth = [[RequireCatalogAuth::class, 'handle']];
         $ctrl = new SimpleCrudController('suppliers', fn(array $b) => [
             'name' => $b['name'] ?? null,
             'contact_person' => $b['contactPerson'] ?? null,
@@ -22,9 +24,9 @@ class SuppliersRoutes
             'notes' => $b['notes'] ?? null,
         ]);
 
-        $router->get('/api/suppliers', [$ctrl, 'index']);
-        $router->post('/api/suppliers', [$ctrl, 'store']);
-        $router->put('/api/suppliers/:id', [$ctrl, 'update']);
-        $router->delete('/api/suppliers/:id', [$ctrl, 'destroy']);
+        $router->get('/api/suppliers', [$ctrl, 'index'], $auth);
+        $router->post('/api/suppliers', [$ctrl, 'store'], $auth);
+        $router->put('/api/suppliers/:id', [$ctrl, 'update'], $auth);
+        $router->delete('/api/suppliers/:id', [$ctrl, 'destroy'], $auth);
     }
 }

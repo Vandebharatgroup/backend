@@ -52,12 +52,18 @@ class App
             }
             ($match['handler'])($request);
         } catch (ApiException $e) {
+            // ApiException messages are always developer-authored, user-safe
+            // strings (e.g. "Party not found") - fine to return as-is.
             Response::json(['error' => $e->getMessage()], $e->status);
         } catch (PDOException $e) {
-            Response::json(['error' => $e->getMessage()], 400);
+            // Unlike ApiException, this carries raw DB error text (table/column
+            // names, constraint names) - log it for debugging but never send it
+            // to the client.
+            error_log($e->getMessage() . "\n" . $e->getTraceAsString());
+            Response::json(['error' => 'Request failed'], 400);
         } catch (Throwable $e) {
             error_log($e->getMessage() . "\n" . $e->getTraceAsString());
-            Response::json(['error' => $e->getMessage() ?: 'Request failed'], 400);
+            Response::json(['error' => 'Request failed'], 400);
         }
     }
 
@@ -69,8 +75,17 @@ class App
         header('X-Frame-Options: DENY');
         header('Referrer-Policy: no-referrer');
         header('X-Permitted-Cross-Domain-Policies: none');
+        // Only honored by browsers over an actual HTTPS connection, so this is
+        // harmless locally over plain HTTP - once Hostinger's SSL is live, it
+        // tells browsers to never downgrade back to HTTP for this host.
+        header('Strict-Transport-Security: max-age=63072000; includeSubDomains');
     }
 
+    // Auth here is a Bearer token read from localStorage (see client/src/api.js
+    // and catalogApi.js), never a cookie, so credentialed CORS was never
+    // actually needed - dropping it narrows an otherwise wide-open
+    // reflect-any-origin policy down to "any origin can read public catalog
+    // data, but cookies/credentials are never sent regardless of origin."
     private function sendCorsHeaders(): void
     {
         $origin = $_SERVER['HTTP_ORIGIN'] ?? '*';
@@ -78,6 +93,5 @@ class App
         header('Vary: Origin');
         header('Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS');
         header('Access-Control-Allow-Headers: Content-Type, Authorization');
-        header('Access-Control-Allow-Credentials: true');
     }
 }

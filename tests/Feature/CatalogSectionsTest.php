@@ -8,6 +8,8 @@ use Tests\TestCase;
 
 class CatalogSectionsTest extends TestCase
 {
+    protected bool $autoAuth = false;
+
     private function authHeader(): array
     {
         $admin = CatalogAuthSeed::createAdmin();

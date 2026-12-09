@@ -1,0 +1,1 @@
+import{n as o,s as a}from"./index-Dxsvbe35.js";const l={login:async(e,n)=>{const t=await o.post("/auth/login",{email:e,password:n});return a(t.token),t},logout:()=>a(null),me:()=>o.get("/auth/me")};export{l as C};
