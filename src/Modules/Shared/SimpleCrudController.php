@@ -22,13 +22,20 @@ class SimpleCrudController
     /** @var callable */
     private $fromRow;
     private bool $hasCreatedAt;
+    /** @var callable|null */
+    private $validate;
 
-    public function __construct(string $table, callable $toRow, ?callable $fromRow = null, bool $hasCreatedAt = true)
+    // $validate, if given, is called as validate(array $row, ?string $excludeId)
+    // before an insert (excludeId null) or update (excludeId = the row's own
+    // id, so a row doesn't collide with itself). It should throw ApiException
+    // on anything invalid, e.g. a duplicate-record check.
+    public function __construct(string $table, callable $toRow, ?callable $fromRow = null, bool $hasCreatedAt = true, ?callable $validate = null)
     {
         $this->table = $table;
         $this->toRow = $toRow;
         $this->fromRow = $fromRow ?? [CaseConvert::class, 'camelize'];
         $this->hasCreatedAt = $hasCreatedAt;
+        $this->validate = $validate;
     }
 
     public function index(Request $req): void
@@ -41,6 +48,7 @@ class SimpleCrudController
     public function store(Request $req): void
     {
         $row = ($this->toRow)($req->body);
+        if ($this->validate) ($this->validate)($row, null);
         $row['id'] = Uuid::v4();
         if ($this->hasCreatedAt) $row['created_at'] = gmdate('Y-m-d H:i:s');
         Db::insert($this->table, $row);
@@ -52,6 +60,7 @@ class SimpleCrudController
     {
         $id = $req->param('id');
         $row = ($this->toRow)($req->body);
+        if ($this->validate) ($this->validate)($row, $id);
         Db::updateById($this->table, $id, $row);
         $saved = Db::findById($this->table, $id);
         if ($saved === null) throw new ApiException('Not found', 404);

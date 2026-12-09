@@ -33,4 +33,10 @@ class PurchasesController
         $c['items'] = CaseConvert::camelize($items);
         Response::json($c);
     }
+
+    public function destroy(Request $req): void
+    {
+        PurchasesService::deletePurchase($req->param('id'));
+        Response::json(['success' => true]);
+    }
 }

@@ -87,6 +87,62 @@ class RepairsService
         });
     }
 
+    // General edit of a repair job's intake/job details (not status, which
+    // has its own endpoint). Recomputes final_cost/remaining_payment since
+    // serviceCharge or advancePayment may have changed.
+    public static function updateRepairDetails(string $id, array $b): array
+    {
+        return Db::transaction(function () use ($id, $b) {
+            $repair = Db::findById('repairs', $id);
+            if ($repair === null) throw new ApiException('Repair not found', 404);
+
+            $partsCost = (float) Db::one('SELECT COALESCE(SUM(cost),0) AS total FROM repair_parts WHERE repair_id = :id', ['id' => $id])['total'];
+            $serviceCharge = (float) ($b['serviceCharge'] ?? $repair['service_charge']);
+            $advancePayment = (float) ($b['advancePayment'] ?? $repair['advance_payment']);
+            $finalCost = $serviceCharge + $partsCost;
+
+            Db::updateById('repairs', $id, [
+                'brand' => $b['brand'] ?? $repair['brand'], 'model' => $b['model'] ?? $repair['model'],
+                'imei' => $b['imei'] ?? $repair['imei'], 'color' => $b['color'] ?? $repair['color'],
+                'device_condition' => $b['deviceCondition'] ?? $repair['device_condition'],
+                'reported_problem' => $b['reportedProblem'] ?? $repair['reported_problem'],
+                'accessories_received' => $b['accessoriesReceived'] ?? $repair['accessories_received'],
+                'estimated_cost' => (float) ($b['estimatedCost'] ?? $repair['estimated_cost']),
+                'service_charge' => $serviceCharge, 'advance_payment' => $advancePayment,
+                'final_cost' => $finalCost, 'remaining_payment' => $finalCost - $advancePayment,
+                'assigned_technician' => $b['assignedTechnician'] ?? $repair['assigned_technician'],
+                'expected_delivery_date' => $b['expectedDeliveryDate'] ?? $repair['expected_delivery_date'],
+            ]);
+
+            $repair = Db::findById('repairs', $id);
+            $repair['parts_used'] = Db::all('SELECT * FROM repair_parts WHERE repair_id = :id', ['id' => $id]);
+            return $repair;
+        });
+    }
+
+    // Reverses any spare-parts stock this job consumed and removes its
+    // records. Blocked once an advance payment has been taken against it, so
+    // a real transaction can't be silently erased.
+    public static function deleteRepair(string $id): void
+    {
+        Db::transaction(function () use ($id) {
+            $repair = Db::findById('repairs', $id);
+            if ($repair === null) throw new ApiException('Repair not found', 404);
+            if ((float) $repair['advance_payment'] > 0) {
+                throw new ApiException('Cannot delete a repair job that already has an advance payment recorded against it', 400);
+            }
+
+            $parts = Db::all('SELECT * FROM repair_parts WHERE repair_id = :id', ['id' => $id]);
+            foreach ($parts as $part) {
+                Db::exec('UPDATE products SET current_stock = current_stock + :qty WHERE id = :id', ['qty' => $part['qty'], 'id' => $part['product_id']]);
+            }
+
+            Db::exec('DELETE FROM repair_parts WHERE repair_id = :id', ['id' => $id]);
+            Db::exec('DELETE FROM repair_status_history WHERE repair_id = :id', ['id' => $id]);
+            Db::exec('DELETE FROM repairs WHERE id = :id', ['id' => $id]);
+        });
+    }
+
     public static function addRepairPart(string $repairId, string $productId, float $qty): array
     {
         return Db::transaction(function () use ($repairId, $productId, $qty) {

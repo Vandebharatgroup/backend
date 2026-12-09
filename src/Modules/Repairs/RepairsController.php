@@ -46,4 +46,15 @@ class RepairsController
         $data = RepairsService::addRepairPart($req->param('id'), $req->input('productId'), (float) $req->input('qty'));
         Response::json($this->withRepairId($data));
     }
+
+    public function update(Request $req): void
+    {
+        Response::json($this->withRepairId(RepairsService::updateRepairDetails($req->param('id'), $req->body)));
+    }
+
+    public function destroy(Request $req): void
+    {
+        RepairsService::deleteRepair($req->param('id'));
+        Response::json(['success' => true]);
+    }
 }
