@@ -1,0 +1,259 @@
+<?php
+
+namespace App\Modules\Reports;
+
+use App\Support\CaseConvert;
+use App\Support\Db;
+
+class ReportsService
+{
+    private static function dateFilter(?string $from, ?string $to): array
+    {
+        $clauses = [];
+        $params = [];
+        if ($from) { $clauses[] = 'date >= :from'; $params['from'] = $from; }
+        if ($to) { $clauses[] = 'date <= :to'; $params['to'] = $to; }
+        return [$clauses === [] ? '' : ('AND ' . implode(' AND ', $clauses)), $params];
+    }
+
+    public static function salesReport(?string $from, ?string $to): array
+    {
+        [$where, $params] = self::dateFilter($from, $to);
+        $rows = Db::all(
+            "SELECT s.*, c.name AS customer_name FROM sales s JOIN customers c ON c.id = s.customer_id WHERE s.status <> 'return' $where",
+            $params
+        );
+        return array_map(function ($row) {
+            $customerName = $row['customer_name'];
+            unset($row['customer_name']);
+            $c = CaseConvert::camelize($row);
+            $c['customerName'] = $customerName;
+            return $c;
+        }, $rows);
+    }
+
+    public static function purchasesReport(?string $from, ?string $to): array
+    {
+        [$where, $params] = self::dateFilter($from, $to);
+        $where = $where === '' ? '' : substr($where, 4); // drop the leading "AND "
+        $sql = 'SELECT p.*, s.name AS supplier_name FROM purchases p JOIN suppliers s ON s.id = p.supplier_id' . ($where ? " WHERE $where" : '');
+        $rows = Db::all($sql, $params);
+        return array_map(function ($row) {
+            $supplierName = $row['supplier_name'];
+            unset($row['supplier_name']);
+            $c = CaseConvert::camelize($row);
+            $c['supplierName'] = $supplierName;
+            return $c;
+        }, $rows);
+    }
+
+    public static function stockReport(): array
+    {
+        $rows = Db::all('SELECT p.*, c.name AS category_name FROM products p LEFT JOIN categories c ON c.id = p.category_id');
+        return array_map(fn($p) => [
+            'id' => $p['id'], 'name' => $p['name'], 'sku' => $p['sku'], 'category' => $p['category_name'],
+            'stock' => (float) $p['current_stock'], 'purchasePrice' => (float) $p['purchase_price'],
+            'sellingPrice' => (float) $p['selling_price'], 'stockValue' => (float) $p['current_stock'] * (float) $p['purchase_price'],
+        ], $rows);
+    }
+
+    public static function gstReport(?string $from, ?string $to): array
+    {
+        [$where, $params] = self::dateFilter($from, $to);
+        $sales = Db::all("SELECT * FROM sales WHERE status <> 'return' $where", $params);
+        $saleIds = array_column($sales, 'id');
+        $items = $saleIds === [] ? [] : Db::all(
+            'SELECT * FROM sale_items WHERE sale_id IN (' . implode(',', array_fill(0, count($saleIds), '?')) . ')',
+            $saleIds
+        );
+
+        $productIds = array_values(array_unique(array_column($items, 'product_id')));
+        $hsnOf = [];
+        if ($productIds !== []) {
+            $products = Db::all(
+                'SELECT id, hsn_code FROM products WHERE id IN (' . implode(',', array_fill(0, count($productIds), '?')) . ')',
+                $productIds
+            );
+            foreach ($products as $p) $hsnOf[$p['id']] = $p['hsn_code'] ?: 'NA';
+        }
+
+        $hsnMap = [];
+        foreach ($items as $it) {
+            $hsn = $hsnOf[$it['product_id']] ?? 'NA';
+            if (!isset($hsnMap[$hsn])) $hsnMap[$hsn] = ['hsn' => $hsn, 'taxableValue' => 0.0, 'gst' => 0.0];
+            $hsnMap[$hsn]['taxableValue'] += (float) $it['qty'] * (float) $it['rate'];
+            $hsnMap[$hsn]['gst'] += round((float) $it['qty'] * (float) $it['rate'] * (float) $it['gst_rate'] / 100);
+        }
+
+        $totalTaxable = array_reduce($sales, fn($a, $s) => $a + (float) $s['subtotal'], 0.0);
+        $totalGst = array_reduce($sales, fn($a, $s) => $a + (float) $s['gst'], 0.0);
+
+        return [
+            'totalTaxable' => $totalTaxable, 'totalGst' => $totalGst,
+            'cgst' => round($totalGst / 2), 'sgst' => round($totalGst / 2),
+            'hsnWise' => array_values($hsnMap),
+        ];
+    }
+
+    public static function pnlReport(?string $from, ?string $to): array
+    {
+        [$where, $params] = self::dateFilter($from, $to);
+        $sales = Db::all("SELECT * FROM sales WHERE status <> 'return' $where", $params);
+        $saleIds = array_column($sales, 'id');
+        $saleItems = $saleIds === [] ? [] : Db::all(
+            'SELECT * FROM sale_items WHERE sale_id IN (' . implode(',', array_fill(0, count($saleIds), '?')) . ')',
+            $saleIds
+        );
+        $itemsBySale = [];
+        foreach ($saleItems as $it) $itemsBySale[$it['sale_id']][] = $it;
+
+        $expenses = Db::all("SELECT amount FROM expenses WHERE 1=1 $where", $params);
+        $otherIncome = Db::all('SELECT amount FROM other_income');
+        $repairs = Db::all(
+            "SELECT final_cost, r.id FROM repairs r WHERE status = 'Delivered' " .
+            ($from ? 'AND actual_delivery_date >= :from ' : '') . ($to ? 'AND actual_delivery_date <= :to ' : ''),
+            $params
+        );
+        $repairIds = array_column($repairs, 'id');
+        $repairParts = $repairIds === [] ? [] : Db::all(
+            'SELECT * FROM repair_parts WHERE repair_id IN (' . implode(',', array_fill(0, count($repairIds), '?')) . ')',
+            $repairIds
+        );
+        $partsByRepair = [];
+        foreach ($repairParts as $p) $partsByRepair[$p['repair_id']][] = $p;
+
+        $totalSales = array_reduce($sales, fn($a, $s) => $a + (float) $s['total'], 0.0);
+        $cogs = array_reduce($sales, fn($a, $s) => $a + array_reduce($itemsBySale[$s['id']] ?? [], fn($b, $it) => $b + (float) $it['qty'] * (float) $it['cost_price'], 0.0), 0.0);
+        $grossProfit = $totalSales - $cogs;
+        $totalExpenses = array_reduce($expenses, fn($a, $e) => $a + (float) $e['amount'], 0.0);
+        $otherIncomeTotal = array_reduce($otherIncome, fn($a, $e) => $a + (float) $e['amount'], 0.0);
+        $repairRevenue = array_reduce($repairs, fn($a, $r) => $a + (float) $r['final_cost'], 0.0);
+        $repairPartsCost = array_reduce($repairs, fn($a, $r) => $a + array_reduce($partsByRepair[$r['id']] ?? [], fn($b, $p) => $b + (float) $p['cost'], 0.0), 0.0);
+        $netProfit = $grossProfit + ($repairRevenue - $repairPartsCost) + $otherIncomeTotal - $totalExpenses;
+
+        return [
+            'totalSales' => $totalSales, 'cogs' => $cogs, 'grossProfit' => $grossProfit, 'totalExpenses' => $totalExpenses,
+            'otherIncome' => $otherIncomeTotal, 'repairRevenue' => $repairRevenue, 'repairPartsCost' => $repairPartsCost, 'netProfit' => $netProfit,
+        ];
+    }
+
+    private static function periodMetrics(string $from, string $to): array
+    {
+        $sales = Db::all("SELECT * FROM sales WHERE status <> 'return' AND date >= :from AND date <= :to", ['from' => $from, 'to' => $to]);
+        $saleIds = array_column($sales, 'id');
+        $saleItems = $saleIds === [] ? [] : Db::all(
+            'SELECT * FROM sale_items WHERE sale_id IN (' . implode(',', array_fill(0, count($saleIds), '?')) . ')',
+            $saleIds
+        );
+        $itemsBySale = [];
+        foreach ($saleItems as $it) $itemsBySale[$it['sale_id']][] = $it;
+
+        $purchases = Db::all('SELECT total FROM purchases WHERE date >= :from AND date <= :to', ['from' => $from, 'to' => $to]);
+        $expenses = Db::all('SELECT amount FROM expenses WHERE date >= :from AND date <= :to', ['from' => $from, 'to' => $to]);
+        $repairs = Db::all(
+            "SELECT id, final_cost FROM repairs WHERE status = 'Delivered' AND actual_delivery_date >= :from AND actual_delivery_date <= :to",
+            ['from' => $from, 'to' => $to]
+        );
+        $repairIds = array_column($repairs, 'id');
+        $repairParts = $repairIds === [] ? [] : Db::all(
+            'SELECT * FROM repair_parts WHERE repair_id IN (' . implode(',', array_fill(0, count($repairIds), '?')) . ')',
+            $repairIds
+        );
+        $partsByRepair = [];
+        foreach ($repairParts as $p) $partsByRepair[$p['repair_id']][] = $p;
+
+        $products = Db::all('SELECT id, category_id, purchase_price FROM products');
+        $productsById = [];
+        foreach ($products as $p) $productsById[$p['id']] = $p;
+        $categories = Db::all('SELECT id, name FROM categories');
+        $categoriesById = [];
+        foreach ($categories as $c) $categoriesById[$c['id']] = $c;
+
+        $totalSales = array_reduce($sales, fn($a, $s) => $a + (float) $s['total'], 0.0);
+        $totalPurchases = array_reduce($purchases, fn($a, $p) => $a + (float) $p['total'], 0.0);
+        $cogs = array_reduce($sales, fn($a, $s) => $a + array_reduce($itemsBySale[$s['id']] ?? [], fn($b, $it) => $b + (float) $it['qty'] * (float) $it['cost_price'], 0.0), 0.0);
+        $grossProfit = $totalSales - $cogs;
+        $totalExpenses = array_reduce($expenses, fn($a, $e) => $a + (float) $e['amount'], 0.0);
+        $repairRevenue = array_reduce($repairs, fn($a, $r) => $a + (float) $r['final_cost'], 0.0);
+        $repairPartsCost = array_reduce($repairs, fn($a, $r) => $a + array_reduce($partsByRepair[$r['id']] ?? [], fn($b, $p) => $b + (float) $p['cost'], 0.0), 0.0);
+        $netProfit = $grossProfit + ($repairRevenue - $repairPartsCost) - $totalExpenses;
+
+        $prodSales = [];
+        $catSales = [];
+        foreach ($sales as $s) {
+            foreach ($itemsBySale[$s['id']] ?? [] as $it) {
+                $value = (float) $it['qty'] * (float) $it['rate'];
+                $prodSales[$it['product_name']] = ($prodSales[$it['product_name']] ?? 0) + $value;
+                $prod = $productsById[$it['product_id']] ?? null;
+                $cat = $prod ? ($categoriesById[$prod['category_id']] ?? null) : null;
+                $cname = $cat ? $cat['name'] : 'Other';
+                $catSales[$cname] = ($catSales[$cname] ?? 0) + $value;
+            }
+        }
+        arsort($prodSales);
+        arsort($catSales);
+        $topProducts = [];
+        foreach (array_slice($prodSales, 0, 5, true) as $name => $value) $topProducts[] = ['name' => $name, 'value' => $value];
+        $topCategories = [];
+        foreach (array_slice($catSales, 0, 5, true) as $name => $value) $topCategories[] = ['name' => $name, 'value' => $value];
+
+        return [
+            'totalSales' => $totalSales, 'totalPurchases' => $totalPurchases, 'grossProfit' => $grossProfit,
+            'netProfit' => $netProfit, 'totalExpenses' => $totalExpenses, 'repairRevenue' => $repairRevenue,
+            'topProducts' => $topProducts, 'topCategories' => $topCategories,
+        ];
+    }
+
+    private static function pct(float $cur, float $prev): float
+    {
+        if ($prev === 0.0) return $cur > 0 ? 100.0 : 0.0;
+        return round((($cur - $prev) / abs($prev)) * 1000) / 10;
+    }
+
+    private static function growth(array $cur, array $prev): array
+    {
+        return [
+            'salesGrowth' => self::pct($cur['totalSales'], $prev['totalSales']),
+            'purchaseGrowth' => self::pct($cur['totalPurchases'], $prev['totalPurchases']),
+            'grossProfitGrowth' => self::pct($cur['grossProfit'], $prev['grossProfit']),
+            'netProfitGrowth' => self::pct($cur['netProfit'], $prev['netProfit']),
+            'expenseGrowth' => self::pct($cur['totalExpenses'], $prev['totalExpenses']),
+            'repairRevenueGrowth' => self::pct($cur['repairRevenue'], $prev['repairRevenue']),
+        ];
+    }
+
+    public static function comparisonReport(): array
+    {
+        $now = new \DateTime('now');
+        $y = (int) $now->format('Y');
+        $m = (int) $now->format('n');
+        $prevM = $m === 1 ? 12 : $m - 1;
+        $prevMY = $m === 1 ? $y - 1 : $y;
+
+        $ymd = fn($y, $m, $d) => sprintf('%04d-%02d-%02d', $y, $m, $d);
+        $lastDay = fn($y, $m) => (int) (new \DateTime())->setDate($y, $m, 1)->modify('last day of this month')->format('j');
+
+        $curMonthFrom = $ymd($y, $m, 1);
+        $curMonthTo = $ymd($y, $m, $lastDay($y, $m));
+        $prevMonthFrom = $ymd($prevMY, $prevM, 1);
+        $prevMonthTo = $ymd($prevMY, $prevM, $lastDay($prevMY, $prevM));
+        $curYearFrom = $ymd($y, 1, 1);
+        $curYearTo = $ymd($y, 12, 31);
+        $prevYearFrom = $ymd($y - 1, 1, 1);
+        $prevYearTo = $ymd($y - 1, 12, 31);
+
+        $curMonth = self::periodMetrics($curMonthFrom, $curMonthTo);
+        $prevMonth = self::periodMetrics($prevMonthFrom, $prevMonthTo);
+        $curYear = self::periodMetrics($curYearFrom, $curYearTo);
+        $prevYear = self::periodMetrics($prevYearFrom, $prevYearTo);
+
+        $products = Db::all('SELECT current_stock, purchase_price FROM products');
+        $stockValue = array_reduce($products, fn($a, $p) => $a + (float) $p['current_stock'] * (float) $p['purchase_price'], 0.0);
+
+        return [
+            'month' => ['current' => $curMonth, 'previous' => $prevMonth, 'growth' => self::growth($curMonth, $prevMonth)],
+            'year' => ['current' => $curYear, 'previous' => $prevYear, 'growth' => self::growth($curYear, $prevYear)],
+            'stockValue' => $stockValue,
+        ];
+    }
+}

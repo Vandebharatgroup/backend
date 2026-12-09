@@ -1,0 +1,118 @@
+<?php
+
+namespace App\Modules\Repairs;
+
+use App\Support\ApiException;
+use App\Support\Counters;
+use App\Support\Db;
+use App\Support\Uuid;
+
+class RepairsService
+{
+    public static function listRepairs(): array
+    {
+        $repairs = Db::all('SELECT * FROM repairs ORDER BY created_at DESC');
+        if ($repairs === []) return [];
+
+        $ids = array_column($repairs, 'id');
+        $placeholders = implode(',', array_fill(0, count($ids), '?'));
+        $parts = Db::all("SELECT * FROM repair_parts WHERE repair_id IN ($placeholders)", $ids);
+        $history = Db::all("SELECT * FROM repair_status_history WHERE repair_id IN ($placeholders)", $ids);
+
+        $partsBy = [];
+        foreach ($parts as $p) $partsBy[$p['repair_id']][] = $p;
+        $historyBy = [];
+        foreach ($history as $h) $historyBy[$h['repair_id']][] = $h;
+
+        foreach ($repairs as &$r) {
+            $r['parts_used'] = $partsBy[$r['id']] ?? [];
+            $r['status_history'] = $historyBy[$r['id']] ?? [];
+        }
+        return $repairs;
+    }
+
+    public static function createRepair(array $b): array
+    {
+        $customerId = $b['customerId'] ?? null;
+
+        return Db::transaction(function () use ($b, $customerId) {
+            $customer = Db::findById('customers', $customerId);
+            if ($customer === null) throw new ApiException('Customer not found', 400);
+
+            $repairNo = Counters::next('repair', 'REP');
+            $repairId = Uuid::v4();
+            $now = gmdate('Y-m-d H:i:s');
+            $serviceCharge = (float) ($b['serviceCharge'] ?? 0);
+            $advancePayment = (float) ($b['advancePayment'] ?? 0);
+
+            Db::insert('repairs', [
+                'id' => $repairId, 'repair_no' => $repairNo, 'customer_id' => $customerId, 'customer_name' => $customer['name'],
+                'phone' => $customer['phone'], 'email' => $customer['email'], 'brand' => $b['brand'] ?? null, 'model' => $b['model'] ?? null,
+                'imei' => $b['imei'] ?? null, 'color' => $b['color'] ?? null, 'device_condition' => $b['deviceCondition'] ?? null,
+                'reported_problem' => $b['reportedProblem'] ?? null, 'physical_damage' => $b['physicalDamage'] ?? '',
+                'accessories_received' => $b['accessoriesReceived'] ?? '', 'estimated_cost' => (float) ($b['estimatedCost'] ?? 0),
+                'service_charge' => $serviceCharge, 'advance_payment' => $advancePayment,
+                'remaining_payment' => $serviceCharge - $advancePayment, 'final_cost' => $serviceCharge,
+                'assigned_technician' => $b['assignedTechnician'] ?? null, 'expected_delivery_date' => $b['expectedDeliveryDate'] ?? null,
+                'notes' => $b['notes'] ?? '', 'created_at' => $now,
+            ]);
+
+            Db::exec(
+                'INSERT INTO repair_status_history (id, repair_id, status, date) VALUES (:id, :repair_id, :status, CURDATE())',
+                ['id' => Uuid::v4(), 'repair_id' => $repairId, 'status' => 'Received']
+            );
+
+            return Db::findById('repairs', $repairId);
+        });
+    }
+
+    public static function updateRepairStatus(string $id, string $status): array
+    {
+        return Db::transaction(function () use ($id, $status) {
+            $repair = Db::findById('repairs', $id);
+            if ($repair === null) throw new ApiException('Repair not found', 400);
+
+            $actualDeliveryDate = $repair['actual_delivery_date'];
+            if ($status === 'Delivered' && $actualDeliveryDate === null) {
+                $actualDeliveryDate = date('Y-m-d');
+            }
+            Db::updateById('repairs', $id, ['status' => $status, 'actual_delivery_date' => $actualDeliveryDate]);
+
+            Db::exec(
+                'INSERT INTO repair_status_history (id, repair_id, status, date) VALUES (:id, :repair_id, :status, CURDATE())',
+                ['id' => Uuid::v4(), 'repair_id' => $id, 'status' => $status]
+            );
+
+            return Db::findById('repairs', $id);
+        });
+    }
+
+    public static function addRepairPart(string $repairId, string $productId, float $qty): array
+    {
+        return Db::transaction(function () use ($repairId, $productId, $qty) {
+            $pdo = Db::pdo();
+            $stmt = $pdo->prepare('SELECT * FROM products WHERE id = :id FOR UPDATE');
+            $stmt->execute(['id' => $productId]);
+            $product = $stmt->fetch();
+            if ($product === false) throw new ApiException('Product not found', 400);
+            if ((float) $product['current_stock'] < $qty) throw new ApiException("Insufficient stock for {$product['name']}", 400);
+
+            Db::exec('UPDATE products SET current_stock = current_stock - :qty WHERE id = :id', ['qty' => $qty, 'id' => $productId]);
+            $cost = (float) $product['purchase_price'] * $qty;
+
+            Db::exec(
+                'INSERT INTO repair_parts (id, repair_id, product_id, name, qty, cost) VALUES (:id, :repair_id, :product_id, :name, :qty, :cost)',
+                ['id' => Uuid::v4(), 'repair_id' => $repairId, 'product_id' => $productId, 'name' => $product['name'], 'qty' => $qty, 'cost' => $cost]
+            );
+
+            $partsCost = (float) Db::one('SELECT COALESCE(SUM(cost),0) AS total FROM repair_parts WHERE repair_id = :id', ['id' => $repairId])['total'];
+            $repair = Db::findById('repairs', $repairId);
+            $finalCost = (float) $repair['service_charge'] + $partsCost;
+            Db::updateById('repairs', $repairId, ['final_cost' => $finalCost, 'remaining_payment' => $finalCost - (float) $repair['advance_payment']]);
+
+            $repair = Db::findById('repairs', $repairId);
+            $repair['parts_used'] = Db::all('SELECT * FROM repair_parts WHERE repair_id = :id', ['id' => $repairId]);
+            return $repair;
+        });
+    }
+}

@@ -1,0 +1,8 @@
+RewriteEngine On
+
+# Serve an existing file (uploaded images, the built frontend's assets) as-is.
+RewriteCond %{REQUEST_FILENAME} -f
+RewriteRule ^ - [L]
+
+# Everything else goes through the front controller.
+RewriteRule ^ index.php [L]
