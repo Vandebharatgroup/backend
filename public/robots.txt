@@ -1,4 +1,5 @@
 User-agent: *
 Allow: /
-Disallow: /erp
-Disallow: /admin
+Disallow: /erp/
+Disallow: /admin/
+Disallow: /api/
