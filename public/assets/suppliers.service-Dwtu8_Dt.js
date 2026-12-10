@@ -1,0 +1,1 @@
+import{d as p}from"./index-D3amDyj9.js";const t={getAll:()=>p.get("/suppliers"),create:e=>p.post("/suppliers",e),update:(e,s)=>p.put(`/suppliers/${e}`,s),remove:e=>p.del(`/suppliers/${e}`)};export{t as S};
