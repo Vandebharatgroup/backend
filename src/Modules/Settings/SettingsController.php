@@ -23,6 +23,7 @@ class SettingsController
             'phone' => $b['phone'] ?? null,
             'email' => $b['email'] ?? null,
             'gstin' => $b['gstin'] ?? null,
+            'state' => $b['state'] ?? null,
             'invoice_prefix' => $b['invoicePrefix'] ?? null,
             'currency' => $b['currency'] ?? null,
             'timezone' => $b['timezone'] ?? null,

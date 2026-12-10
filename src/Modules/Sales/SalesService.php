@@ -48,9 +48,18 @@ class SalesService
 
             // Validate stock and IMEI availability up front, same as the original
             // function's first pass over the items before any row is written.
+            // An item with no productId is a "custom" line (e.g. a part never
+            // added to inventory) - it skips stock/IMEI checks entirely and is
+            // billed using whatever name/rate/GST the admin typed in.
             $products = [];
             foreach ($items as $item) {
                 $productId = $item['productId'] ?? null;
+                if ($productId === null) {
+                    if (trim((string) ($item['name'] ?? '')) === '') {
+                        throw new ApiException('Custom item name is required', 400);
+                    }
+                    continue;
+                }
                 $qty = (float) ($item['qty'] ?? 0);
 
                 $stmt = $pdo->prepare('SELECT * FROM products WHERE id = :id FOR UPDATE');
@@ -74,8 +83,17 @@ class SalesService
                 $products[$productId] = $product;
             }
 
-            $settings = Db::one('SELECT invoice_prefix FROM settings WHERE id = 1');
+            $settings = Db::one('SELECT invoice_prefix, state FROM settings WHERE id = 1');
             $invoiceNo = Counters::next('invoice', $settings['invoice_prefix'] ?? 'INV');
+
+            // Real GST split per Indian tax rules: CGST+SGST for an intra-state
+            // sale (customer's state matches the business's home state), IGST
+            // (the full amount, undivided) for an inter-state sale. A customer
+            // with no state on file is treated as intra-state (can't prove
+            // otherwise), matching how most POS systems default this.
+            $businessState = trim((string) ($settings['state'] ?? 'Rajasthan'));
+            $customerState = trim((string) ($customer['state'] ?? ''));
+            $isInterstate = $customerState !== '' && strcasecmp($customerState, $businessState) !== 0;
 
             $saleId = Uuid::v4();
             $now = gmdate('Y-m-d H:i:s');
@@ -90,23 +108,32 @@ class SalesService
             $savedItems = [];
 
             foreach ($items as $item) {
-                $productId = $item['productId'];
+                $productId = $item['productId'] ?? null;
                 $qty = (float) ($item['qty'] ?? 0);
                 $rate = (float) ($item['rate'] ?? 0);
-                $product = $products[$productId];
+                $product = $productId !== null ? $products[$productId] : null;
+
+                // Each item's GST% can be overridden explicitly (custom items always
+                // provide their own); otherwise falls back to the product's own rate.
+                $gstRate = array_key_exists('gstRate', $item) && $item['gstRate'] !== null
+                    ? (float) $item['gstRate']
+                    : ($product !== null ? (float) $product['gst_rate'] : 0);
+                $productName = $product !== null ? $product['name'] : (string) ($item['name'] ?? 'Custom Item');
+                $costPrice = $product !== null ? (float) $product['purchase_price'] : 0;
 
                 $subtotal += $qty * $rate;
-                $gst += round($qty * $rate * (float) $product['gst_rate'] / 100, 2);
-                $cogs += $qty * (float) $product['purchase_price'];
-
-                Db::exec('UPDATE products SET current_stock = current_stock - :qty WHERE id = :id', ['qty' => $qty, 'id' => $productId]);
+                $gst += round($qty * $rate * $gstRate / 100, 2);
+                $cogs += $qty * $costPrice;
 
                 $imei = isset($item['imei']) && $item['imei'] !== '' ? $item['imei'] : null;
-                if ($imei !== null) {
-                    Db::exec(
-                        "UPDATE product_imeis SET status = 'sold' WHERE product_id = :pid AND imei = :imei",
-                        ['pid' => $productId, 'imei' => $imei]
-                    );
+                if ($product !== null) {
+                    Db::exec('UPDATE products SET current_stock = current_stock - :qty WHERE id = :id', ['qty' => $qty, 'id' => $productId]);
+                    if ($imei !== null) {
+                        Db::exec(
+                            "UPDATE product_imeis SET status = 'sold' WHERE product_id = :pid AND imei = :imei",
+                            ['pid' => $productId, 'imei' => $imei]
+                        );
+                    }
                 }
 
                 $itemId = Uuid::v4();
@@ -114,8 +141,8 @@ class SalesService
                     'INSERT INTO sale_items (id, sale_id, product_id, product_name, qty, rate, gst_rate, cost_price, imei)
                      VALUES (:id, :sale_id, :product_id, :product_name, :qty, :rate, :gst_rate, :cost_price, :imei)',
                     [
-                        'id' => $itemId, 'sale_id' => $saleId, 'product_id' => $productId, 'product_name' => $product['name'],
-                        'qty' => $qty, 'rate' => $rate, 'gst_rate' => $product['gst_rate'], 'cost_price' => $product['purchase_price'], 'imei' => $imei,
+                        'id' => $itemId, 'sale_id' => $saleId, 'product_id' => $productId, 'product_name' => $productName,
+                        'qty' => $qty, 'rate' => $rate, 'gst_rate' => $gstRate, 'cost_price' => $costPrice, 'imei' => $imei,
                     ]
                 );
                 $savedItems[] = Db::findById('sale_items', $itemId);
@@ -125,8 +152,13 @@ class SalesService
             $total = $subtotal + $gst;
             if ($amountPaid === null) $amountPaid = $total;
 
+            $cgst = $isInterstate ? 0 : round($gst / 2, 2);
+            $sgst = $isInterstate ? 0 : round($gst / 2, 2);
+            $igst = $isInterstate ? $gst : 0;
+
             Db::updateById('sales', $saleId, [
                 'subtotal' => $subtotal, 'discount' => $discount, 'gst' => $gst, 'total' => $total,
+                'cgst' => $cgst, 'sgst' => $sgst, 'igst' => $igst,
                 'amount_paid' => $amountPaid, 'remaining' => $total - $amountPaid,
             ]);
 
@@ -186,6 +218,7 @@ class SalesService
             Db::insert('sales', [
                 'id' => $returnId, 'invoice_no' => 'SRET-' . $sale['invoice_no'], 'customer_id' => $sale['customer_id'],
                 'date' => $today, 'subtotal' => -$sale['subtotal'], 'discount' => 0, 'gst' => -$sale['gst'],
+                'cgst' => -$sale['cgst'], 'sgst' => -$sale['sgst'], 'igst' => -$sale['igst'],
                 'total' => -$sale['total'], 'amount_paid' => -$sale['amount_paid'], 'remaining' => 0,
                 'payment_method' => $sale['payment_method'], 'sale_type' => $sale['sale_type'], 'status' => 'return',
                 'notes' => 'Return of ' . $sale['invoice_no'], 'created_at' => $now,
