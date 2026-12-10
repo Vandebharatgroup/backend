@@ -1,0 +1,1 @@
+import{d as t}from"./index-Dy-xGt5q.js";const a={getAll:()=>t.get("/categories"),create:e=>t.post("/categories",e),update:(e,o)=>t.put(`/categories/${e}`,o),remove:e=>t.del(`/categories/${e}`)};export{a as C};

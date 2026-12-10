@@ -87,10 +87,16 @@ class ReportsService
 
         $totalTaxable = array_reduce($sales, fn($a, $s) => $a + (float) $s['subtotal'], 0.0);
         $totalGst = array_reduce($sales, fn($a, $s) => $a + (float) $s['gst'], 0.0);
+        // Sum each sale's own real split (set at sale time based on customer
+        // vs business state) rather than blindly halving the total - an
+        // inter-state sale is 100% IGST, not half CGST + half SGST.
+        $cgst = array_reduce($sales, fn($a, $s) => $a + (float) $s['cgst'], 0.0);
+        $sgst = array_reduce($sales, fn($a, $s) => $a + (float) $s['sgst'], 0.0);
+        $igst = array_reduce($sales, fn($a, $s) => $a + (float) $s['igst'], 0.0);
 
         return [
             'totalTaxable' => $totalTaxable, 'totalGst' => $totalGst,
-            'cgst' => round($totalGst / 2), 'sgst' => round($totalGst / 2),
+            'cgst' => round($cgst), 'sgst' => round($sgst), 'igst' => round($igst),
             'hsnWise' => array_values($hsnMap),
         ];
     }
@@ -122,7 +128,10 @@ class ReportsService
         $partsByRepair = [];
         foreach ($repairParts as $p) $partsByRepair[$p['repair_id']][] = $p;
 
-        $totalSales = array_reduce($sales, fn($a, $s) => $a + (float) $s['total'], 0.0);
+        // Revenue excludes GST - tax collected from a customer is money owed
+        // to the government, not the shop's own income, so profit must be
+        // measured against the taxable (subtotal) value, not the GST-inclusive total.
+        $totalSales = array_reduce($sales, fn($a, $s) => $a + (float) $s['subtotal'], 0.0);
         $cogs = array_reduce($sales, fn($a, $s) => $a + array_reduce($itemsBySale[$s['id']] ?? [], fn($b, $it) => $b + (float) $it['qty'] * (float) $it['cost_price'], 0.0), 0.0);
         $grossProfit = $totalSales - $cogs;
         $totalExpenses = array_reduce($expenses, fn($a, $e) => $a + (float) $e['amount'], 0.0);
@@ -169,7 +178,8 @@ class ReportsService
         $categoriesById = [];
         foreach ($categories as $c) $categoriesById[$c['id']] = $c;
 
-        $totalSales = array_reduce($sales, fn($a, $s) => $a + (float) $s['total'], 0.0);
+        // Revenue excludes GST - see pnlReport() above for why.
+        $totalSales = array_reduce($sales, fn($a, $s) => $a + (float) $s['subtotal'], 0.0);
         $totalPurchases = array_reduce($purchases, fn($a, $p) => $a + (float) $p['total'], 0.0);
         $cogs = array_reduce($sales, fn($a, $s) => $a + array_reduce($itemsBySale[$s['id']] ?? [], fn($b, $it) => $b + (float) $it['qty'] * (float) $it['cost_price'], 0.0), 0.0);
         $grossProfit = $totalSales - $cogs;

@@ -1,0 +1,1 @@
+import{d as t}from"./index-Dy-xGt5q.js";const r={getSales:e=>t.get(`/reports/sales?${e}`),getPurchases:e=>t.get(`/reports/purchases?${e}`),getStock:()=>t.get("/reports/stock"),getPnl:e=>t.get(`/reports/pnl?${e}`),getGst:e=>t.get(`/reports/gst?${e}`),getComparison:()=>t.get("/reports/comparison")};export{r as R};
