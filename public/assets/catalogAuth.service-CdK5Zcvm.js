@@ -1,1 +1,0 @@
-import{o,s as a}from"./index-CnuxiLZk.js";const l={login:async(e,s)=>{const t=await o.post("/auth/login",{email:e,password:s});return a(t.token),t},logout:()=>a(null),me:()=>o.get("/auth/me")};export{l as C};
