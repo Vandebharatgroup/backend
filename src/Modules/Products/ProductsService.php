@@ -99,8 +99,24 @@ class ProductsService
         });
     }
 
+    // Blocked once the product has any purchase/sale/repair/estimate/sales-order
+    // history - the DB's foreign keys on those tables don't cascade on purpose
+    // (deleting would silently erase historical records), so this is checked up
+    // front rather than letting it fail as a bare SQL integrity error.
     public static function deleteProduct(string $id): void
     {
+        $refs = [
+            'purchase_items' => 'purchase history',
+            'sale_items' => 'sales history',
+            'repair_parts' => 'repair records',
+            'estimate_items' => 'estimates',
+            'sales_order_items' => 'sales orders',
+        ];
+        foreach ($refs as $table => $label) {
+            if (Db::one("SELECT 1 FROM $table WHERE product_id = :id LIMIT 1", ['id' => $id]) !== null) {
+                throw new ApiException("Cannot delete: this product has existing $label", 400);
+            }
+        }
         Db::deleteById('products', $id);
     }
 

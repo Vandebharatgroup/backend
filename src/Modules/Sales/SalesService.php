@@ -211,4 +211,33 @@ class SalesService
             return Db::findById('sales', $returnId);
         });
     }
+
+    // Blocked once any payment has been recorded against the sale, same
+    // protection as Purchases/Repairs - a paid sale should be reversed via
+    // returnSale() (keeps an audit trail) instead of erased outright.
+    public static function deleteSale(string $saleId): void
+    {
+        Db::transaction(function () use ($saleId) {
+            $sale = Db::findById('sales', $saleId);
+            if ($sale === null) throw new ApiException('Sale not found', 404);
+            if ((float) $sale['amount_paid'] > 0) {
+                throw new ApiException('Cannot delete a sale that already has a payment recorded against it. Use Return instead.', 400);
+            }
+
+            $items = Db::all('SELECT * FROM sale_items WHERE sale_id = :id', ['id' => $saleId]);
+            foreach ($items as $item) {
+                Db::exec('UPDATE products SET current_stock = current_stock + :qty WHERE id = :id', ['qty' => $item['qty'], 'id' => $item['product_id']]);
+                if ($item['imei'] !== null) {
+                    Db::exec(
+                        "UPDATE product_imeis SET status = 'available' WHERE product_id = :pid AND imei = :imei",
+                        ['pid' => $item['product_id'], 'imei' => $item['imei']]
+                    );
+                }
+            }
+
+            Db::exec('DELETE FROM sale_items WHERE sale_id = :id', ['id' => $saleId]);
+            Db::exec("DELETE FROM ledger_entries WHERE ref_id = :id AND type IN ('sale', 'cogs')", ['id' => $saleId]);
+            Db::exec('DELETE FROM sales WHERE id = :id', ['id' => $saleId]);
+        });
+    }
 }

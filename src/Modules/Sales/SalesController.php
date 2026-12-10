@@ -39,4 +39,10 @@ class SalesController
         $data = SalesService::returnSale($req->param('id'));
         Response::json(CaseConvert::camelize($data));
     }
+
+    public function destroy(Request $req): void
+    {
+        SalesService::deleteSale($req->param('id'));
+        Response::json(['success' => true]);
+    }
 }
