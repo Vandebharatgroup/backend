@@ -21,6 +21,25 @@ class UploadsController
         'gif' => 'image/gif',
     ];
 
+    // Temporary - remove once the uploads-serving bug is confirmed fixed.
+    public function debug(Request $req): void
+    {
+        header('Content-Type: text/plain');
+        $dir = dirname(__DIR__, 3) . '/public/uploads/catalog';
+        echo "dir = $dir\n";
+        echo "is_dir = " . (is_dir($dir) ? 'YES' : 'NO') . "\n";
+        if (is_dir($dir)) {
+            $files = array_values(array_diff(scandir($dir), ['.', '..']));
+            echo "file count = " . count($files) . "\n";
+            foreach (array_slice($files, 0, 15) as $f) {
+                echo "$f | size=" . filesize("$dir/$f") . "\n";
+            }
+        }
+        $target = $dir . '/1796880560164-8da1be8139bd.webp';
+        echo "\ntarget = $target\n";
+        echo "is_file(target) = " . (is_file($target) ? 'YES' : 'NO') . "\n";
+    }
+
     public function catalog(Request $req): void
     {
         $filename = basename((string) ($req->params['filename'] ?? ''));

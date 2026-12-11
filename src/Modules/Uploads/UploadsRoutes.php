@@ -10,5 +10,6 @@ class UploadsRoutes
     {
         $ctrl = new UploadsController();
         $router->get('/uploads/catalog/:filename', [$ctrl, 'catalog']);
+        $router->get('/api/uploads-debug', [$ctrl, 'debug']);
     }
 }
