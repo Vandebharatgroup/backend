@@ -1,0 +1,1 @@
+import{d as s}from"./index-BI6PeDGi.js";const r={getAll:()=>s.get("/customers"),create:e=>s.post("/customers",e),update:(e,t)=>s.put(`/customers/${e}`,t),remove:e=>s.del(`/customers/${e}`)};export{r as C};

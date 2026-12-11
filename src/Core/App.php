@@ -3,6 +3,7 @@
 namespace App\Core;
 
 use App\Support\ApiException;
+use App\Support\SeoHtml;
 use PDOException;
 use Throwable;
 
@@ -37,6 +38,23 @@ class App
             $indexHtml = dirname(__DIR__, 2) . '/public/index.html';
             if ($method === 'GET' && !str_starts_with($request->path, '/api/') && is_file($indexHtml)) {
                 header('Content-Type: text/html; charset=utf-8');
+                if ($request->path === '/') {
+                    // The public catalog homepage is this site's only real
+                    // public URL - serve it with real server-rendered SEO
+                    // content (title/meta/OG/JSON-LD + a noscript content
+                    // block) instead of the bare SPA shell, so crawlers that
+                    // don't wait for React to render still see something real.
+                    try {
+                        $origin = (($_SERVER['HTTPS'] ?? '') === 'on' ? 'https://' : 'http://') . ($_SERVER['HTTP_HOST'] ?? 'localhost');
+                        echo SeoHtml::renderHome($origin);
+                        return;
+                    } catch (Throwable $e) {
+                        error_log($e->getMessage());
+                        // Fall through to the plain shell below if SEO
+                        // rendering fails for any reason - the site must
+                        // never go down because of this.
+                    }
+                }
                 readfile($indexHtml);
                 return;
             }

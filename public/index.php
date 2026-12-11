@@ -27,6 +27,7 @@ use App\Modules\Reports\ReportsRoutes;
 use App\Modules\Sales\SalesRoutes;
 use App\Modules\SalesOrders\SalesOrdersRoutes;
 use App\Modules\Settings\SettingsRoutes;
+use App\Modules\Seo\SeoRoutes;
 use App\Modules\Suppliers\SuppliersRoutes;
 use App\Modules\Uploads\UploadsRoutes;
 
@@ -59,5 +60,6 @@ CatalogSectionsRoutes::register($router);
 CatalogProductsRoutes::register($router);
 
 UploadsRoutes::register($router);
+SeoRoutes::register($router);
 
 (new App($router))->run();
