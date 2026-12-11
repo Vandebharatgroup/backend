@@ -28,6 +28,7 @@ use App\Modules\Sales\SalesRoutes;
 use App\Modules\SalesOrders\SalesOrdersRoutes;
 use App\Modules\Settings\SettingsRoutes;
 use App\Modules\Suppliers\SuppliersRoutes;
+use App\Modules\Uploads\UploadsRoutes;
 
 $router = new Router();
 
@@ -56,5 +57,7 @@ CatalogAuthRoutes::register($router);
 CatalogSettingsRoutes::register($router);
 CatalogSectionsRoutes::register($router);
 CatalogProductsRoutes::register($router);
+
+UploadsRoutes::register($router);
 
 (new App($router))->run();
