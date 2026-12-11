@@ -9,6 +9,11 @@ namespace App\Support;
 // shell, since the real catalog content only appears after React's JS runs.
 class SeoHtml
 {
+    // No dedicated "city" field exists in catalog_settings - hardcoded here
+    // per the shop's actual location, matching the title format the SEO
+    // consultant asked for ("...Phones & Accessories in [City]").
+    private const CITY = 'Jhunjhunu';
+
     public static function renderHome(string $origin): string
     {
         $indexPath = dirname(__DIR__, 2) . '/public/index.html';
@@ -31,7 +36,7 @@ class SeoHtml
         $phone = trim((string) ($settings['phone'] ?? ''));
         $address = trim((string) ($settings['address'] ?? ''));
 
-        $title = $tagline !== '' ? "$shopName | $tagline" : "$shopName | Mobile Phones & Accessories";
+        $title = "$shopName | Phones & Accessories in " . self::CITY;
         $descriptionSource = implode('. ', array_filter([$tagline, $heroSubheading, $aboutText]));
         $description = self::truncate($descriptionSource !== '' ? $descriptionSource : "$shopName - genuine mobile phones and accessories.", 160);
 
