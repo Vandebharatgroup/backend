@@ -1,0 +1,1 @@
+import{d as s}from"./index-DWSHTmX-.js";const p={getAll:()=>s.get("/purchases"),create:e=>s.post("/purchases",e),update:(e,r)=>s.put(`/purchases/${e}`,r),remove:e=>s.del(`/purchases/${e}`)};export{p as P};
