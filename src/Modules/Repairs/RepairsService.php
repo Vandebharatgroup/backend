@@ -9,6 +9,37 @@ use App\Support\Uuid;
 
 class RepairsService
 {
+    // Shared by create/update/addPart: recomputes subtotal (service charge +
+    // parts cost), GST (if the job has a gst_rate > 0) and the real
+    // CGST/SGST vs IGST split - same customer-state-vs-business-state rule
+    // used for Sales (SalesService::createSale()) - then final_cost/remaining.
+    // Repairs aren't required to charge GST (plenty of shops bill repair
+    // labour without it), so gst_rate = 0 just means subtotal = final_cost,
+    // same as before GST support existed.
+    private static function computeTotals(string $id, float $serviceCharge, float $gstRate, float $advancePayment): array
+    {
+        $partsCost = (float) Db::one('SELECT COALESCE(SUM(cost),0) AS total FROM repair_parts WHERE repair_id = :id', ['id' => $id])['total'];
+        $subtotal = $serviceCharge + $partsCost;
+        $gst = round($subtotal * $gstRate / 100, 2);
+
+        $repair = Db::findById('repairs', $id);
+        $customer = Db::findById('customers', $repair['customer_id']);
+        $settings = Db::one('SELECT * FROM settings WHERE id = 1') ?? [];
+        $businessState = trim((string) ($settings['state'] ?? 'Rajasthan'));
+        $customerState = trim((string) ($customer['state'] ?? ''));
+        $isInterstate = $customerState !== '' && strcasecmp($customerState, $businessState) !== 0;
+
+        $cgst = $gst > 0 && !$isInterstate ? round($gst / 2, 2) : 0;
+        $sgst = $gst > 0 && !$isInterstate ? round($gst / 2, 2) : 0;
+        $igst = $gst > 0 && $isInterstate ? $gst : 0;
+
+        $finalCost = $subtotal + $gst;
+        return [
+            'subtotal' => $subtotal, 'gst' => $gst, 'cgst' => $cgst, 'sgst' => $sgst, 'igst' => $igst,
+            'final_cost' => $finalCost, 'remaining_payment' => $finalCost - $advancePayment,
+        ];
+    }
+
     public static function listRepairs(): array
     {
         $repairs = Db::all('SELECT * FROM repairs ORDER BY created_at DESC');
@@ -43,6 +74,7 @@ class RepairsService
             $repairId = Uuid::v4();
             $now = gmdate('Y-m-d H:i:s');
             $serviceCharge = (float) ($b['serviceCharge'] ?? 0);
+            $gstRate = (float) ($b['gstRate'] ?? 0);
             $advancePayment = (float) ($b['advancePayment'] ?? 0);
 
             Db::insert('repairs', [
@@ -51,7 +83,8 @@ class RepairsService
                 'imei' => $b['imei'] ?? null, 'color' => $b['color'] ?? null, 'device_condition' => $b['deviceCondition'] ?? null,
                 'reported_problem' => $b['reportedProblem'] ?? null, 'physical_damage' => $b['physicalDamage'] ?? '',
                 'accessories_received' => $b['accessoriesReceived'] ?? '', 'estimated_cost' => (float) ($b['estimatedCost'] ?? 0),
-                'service_charge' => $serviceCharge, 'advance_payment' => $advancePayment,
+                'service_charge' => $serviceCharge, 'gst_rate' => $gstRate, 'advance_payment' => $advancePayment,
+                'subtotal' => $serviceCharge, 'gst' => 0, 'cgst' => 0, 'sgst' => 0, 'igst' => 0,
                 'remaining_payment' => $serviceCharge - $advancePayment, 'final_cost' => $serviceCharge,
                 'assigned_technician' => $b['assignedTechnician'] ?? null, 'expected_delivery_date' => $b['expectedDeliveryDate'] ?? null,
                 'notes' => $b['notes'] ?? '', 'created_at' => $now,
@@ -61,6 +94,8 @@ class RepairsService
                 'INSERT INTO repair_status_history (id, repair_id, status, date) VALUES (:id, :repair_id, :status, CURDATE())',
                 ['id' => Uuid::v4(), 'repair_id' => $repairId, 'status' => 'Received']
             );
+
+            Db::updateById('repairs', $repairId, self::computeTotals($repairId, $serviceCharge, $gstRate, $advancePayment));
 
             return Db::findById('repairs', $repairId);
         });
@@ -96,23 +131,21 @@ class RepairsService
             $repair = Db::findById('repairs', $id);
             if ($repair === null) throw new ApiException('Repair not found', 404);
 
-            $partsCost = (float) Db::one('SELECT COALESCE(SUM(cost),0) AS total FROM repair_parts WHERE repair_id = :id', ['id' => $id])['total'];
             $serviceCharge = (float) ($b['serviceCharge'] ?? $repair['service_charge']);
+            $gstRate = (float) ($b['gstRate'] ?? $repair['gst_rate']);
             $advancePayment = (float) ($b['advancePayment'] ?? $repair['advance_payment']);
-            $finalCost = $serviceCharge + $partsCost;
 
-            Db::updateById('repairs', $id, [
+            Db::updateById('repairs', $id, array_merge([
                 'brand' => $b['brand'] ?? $repair['brand'], 'model' => $b['model'] ?? $repair['model'],
                 'imei' => $b['imei'] ?? $repair['imei'], 'color' => $b['color'] ?? $repair['color'],
                 'device_condition' => $b['deviceCondition'] ?? $repair['device_condition'],
                 'reported_problem' => $b['reportedProblem'] ?? $repair['reported_problem'],
                 'accessories_received' => $b['accessoriesReceived'] ?? $repair['accessories_received'],
                 'estimated_cost' => (float) ($b['estimatedCost'] ?? $repair['estimated_cost']),
-                'service_charge' => $serviceCharge, 'advance_payment' => $advancePayment,
-                'final_cost' => $finalCost, 'remaining_payment' => $finalCost - $advancePayment,
+                'service_charge' => $serviceCharge, 'gst_rate' => $gstRate, 'advance_payment' => $advancePayment,
                 'assigned_technician' => $b['assignedTechnician'] ?? $repair['assigned_technician'],
                 'expected_delivery_date' => $b['expectedDeliveryDate'] ?? $repair['expected_delivery_date'],
-            ]);
+            ], self::computeTotals($id, $serviceCharge, $gstRate, $advancePayment)));
 
             $repair = Db::findById('repairs', $id);
             $repair['parts_used'] = Db::all('SELECT * FROM repair_parts WHERE repair_id = :id', ['id' => $id]);
@@ -161,10 +194,10 @@ class RepairsService
                 ['id' => Uuid::v4(), 'repair_id' => $repairId, 'product_id' => $productId, 'name' => $product['name'], 'qty' => $qty, 'cost' => $cost]
             );
 
-            $partsCost = (float) Db::one('SELECT COALESCE(SUM(cost),0) AS total FROM repair_parts WHERE repair_id = :id', ['id' => $repairId])['total'];
             $repair = Db::findById('repairs', $repairId);
-            $finalCost = (float) $repair['service_charge'] + $partsCost;
-            Db::updateById('repairs', $repairId, ['final_cost' => $finalCost, 'remaining_payment' => $finalCost - (float) $repair['advance_payment']]);
+            Db::updateById('repairs', $repairId, self::computeTotals(
+                $repairId, (float) $repair['service_charge'], (float) $repair['gst_rate'], (float) $repair['advance_payment']
+            ));
 
             $repair = Db::findById('repairs', $repairId);
             $repair['parts_used'] = Db::all('SELECT * FROM repair_parts WHERE repair_id = :id', ['id' => $repairId]);

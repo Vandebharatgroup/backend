@@ -48,7 +48,9 @@ class DashboardService
 
         $sum = fn(array $rows, string $field) => array_reduce($rows, fn($acc, $r) => $acc + (float) $r[$field], 0.0);
 
-        $totalSales = $sum($completedSales, 'total');
+        // Revenue excludes GST - tax collected from a customer is money owed
+        // to the government, not the shop's own income (see ReportsService::pnlReport()).
+        $totalSales = $sum($completedSales, 'subtotal');
         $totalPurchases = $sum($purchases, 'total');
         $cogs = array_reduce($completedSales, function ($acc, $s) {
             return $acc + array_reduce($s['sale_items'], fn($a, $it) => $a + ((float) $it['qty'] * (float) $it['cost_price']), 0.0);
@@ -58,7 +60,7 @@ class DashboardService
         $otherIncomeTotal = $sum($otherIncome, 'amount');
 
         $deliveredRepairs = array_values(array_filter($repairs, fn($r) => $r['status'] === 'Delivered'));
-        $repairRevenue = $sum($deliveredRepairs, 'final_cost');
+        $repairRevenue = $sum($deliveredRepairs, 'subtotal');
         $repairPartsCost = array_reduce($deliveredRepairs, function ($acc, $r) {
             return $acc + array_reduce($r['repair_parts'], fn($a, $p) => $a + (float) $p['cost'], 0.0);
         }, 0.0);

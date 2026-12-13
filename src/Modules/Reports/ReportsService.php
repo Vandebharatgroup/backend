@@ -67,6 +67,17 @@ class ReportsService
             $saleIds
         );
 
+        // Repair jobs are billed (and their GST fixed) at intake, not at
+        // delivery, so they're counted here by received_date regardless of
+        // status - unlike pnlReport(), which only recognises repair revenue
+        // once a job is "Delivered".
+        $repairClauses = [];
+        $repairParams = [];
+        if ($from) { $repairClauses[] = 'received_date >= :rfrom'; $repairParams['rfrom'] = $from; }
+        if ($to) { $repairClauses[] = 'received_date <= :rto'; $repairParams['rto'] = $to; }
+        $repairWhere = $repairClauses === [] ? '' : ('WHERE ' . implode(' AND ', $repairClauses));
+        $repairs = Db::all("SELECT * FROM repairs $repairWhere", $repairParams);
+
         $productIds = array_values(array_unique(array_column($items, 'product_id')));
         $hsnOf = [];
         if ($productIds !== []) {
@@ -85,14 +96,20 @@ class ReportsService
             $hsnMap[$hsn]['gst'] += round((float) $it['qty'] * (float) $it['rate'] * (float) $it['gst_rate'] / 100);
         }
 
-        $totalTaxable = array_reduce($sales, fn($a, $s) => $a + (float) $s['subtotal'], 0.0);
-        $totalGst = array_reduce($sales, fn($a, $s) => $a + (float) $s['gst'], 0.0);
-        // Sum each sale's own real split (set at sale time based on customer
-        // vs business state) rather than blindly halving the total - an
-        // inter-state sale is 100% IGST, not half CGST + half SGST.
-        $cgst = array_reduce($sales, fn($a, $s) => $a + (float) $s['cgst'], 0.0);
-        $sgst = array_reduce($sales, fn($a, $s) => $a + (float) $s['sgst'], 0.0);
-        $igst = array_reduce($sales, fn($a, $s) => $a + (float) $s['igst'], 0.0);
+        $totalTaxable = array_reduce($sales, fn($a, $s) => $a + (float) $s['subtotal'], 0.0)
+            + array_reduce($repairs, fn($a, $r) => $a + (float) $r['subtotal'], 0.0);
+        $totalGst = array_reduce($sales, fn($a, $s) => $a + (float) $s['gst'], 0.0)
+            + array_reduce($repairs, fn($a, $r) => $a + (float) $r['gst'], 0.0);
+        // Sum each sale's/repair's own real split (set at sale/intake time
+        // based on customer vs business state) rather than blindly halving
+        // the total - an inter-state transaction is 100% IGST, not half
+        // CGST + half SGST.
+        $cgst = array_reduce($sales, fn($a, $s) => $a + (float) $s['cgst'], 0.0)
+            + array_reduce($repairs, fn($a, $r) => $a + (float) $r['cgst'], 0.0);
+        $sgst = array_reduce($sales, fn($a, $s) => $a + (float) $s['sgst'], 0.0)
+            + array_reduce($repairs, fn($a, $r) => $a + (float) $r['sgst'], 0.0);
+        $igst = array_reduce($sales, fn($a, $s) => $a + (float) $s['igst'], 0.0)
+            + array_reduce($repairs, fn($a, $r) => $a + (float) $r['igst'], 0.0);
 
         return [
             'totalTaxable' => $totalTaxable, 'totalGst' => $totalGst,
@@ -116,7 +133,7 @@ class ReportsService
         $expenses = Db::all("SELECT amount FROM expenses WHERE 1=1 $where", $params);
         $otherIncome = Db::all('SELECT amount FROM other_income');
         $repairs = Db::all(
-            "SELECT final_cost, r.id FROM repairs r WHERE status = 'Delivered' " .
+            "SELECT subtotal, r.id FROM repairs r WHERE status = 'Delivered' " .
             ($from ? 'AND actual_delivery_date >= :from ' : '') . ($to ? 'AND actual_delivery_date <= :to ' : ''),
             $params
         );
@@ -136,7 +153,7 @@ class ReportsService
         $grossProfit = $totalSales - $cogs;
         $totalExpenses = array_reduce($expenses, fn($a, $e) => $a + (float) $e['amount'], 0.0);
         $otherIncomeTotal = array_reduce($otherIncome, fn($a, $e) => $a + (float) $e['amount'], 0.0);
-        $repairRevenue = array_reduce($repairs, fn($a, $r) => $a + (float) $r['final_cost'], 0.0);
+        $repairRevenue = array_reduce($repairs, fn($a, $r) => $a + (float) $r['subtotal'], 0.0);
         $repairPartsCost = array_reduce($repairs, fn($a, $r) => $a + array_reduce($partsByRepair[$r['id']] ?? [], fn($b, $p) => $b + (float) $p['cost'], 0.0), 0.0);
         $netProfit = $grossProfit + ($repairRevenue - $repairPartsCost) + $otherIncomeTotal - $totalExpenses;
 
@@ -160,7 +177,7 @@ class ReportsService
         $purchases = Db::all('SELECT total FROM purchases WHERE date >= :from AND date <= :to', ['from' => $from, 'to' => $to]);
         $expenses = Db::all('SELECT amount FROM expenses WHERE date >= :from AND date <= :to', ['from' => $from, 'to' => $to]);
         $repairs = Db::all(
-            "SELECT id, final_cost FROM repairs WHERE status = 'Delivered' AND actual_delivery_date >= :from AND actual_delivery_date <= :to",
+            "SELECT id, subtotal FROM repairs WHERE status = 'Delivered' AND actual_delivery_date >= :from AND actual_delivery_date <= :to",
             ['from' => $from, 'to' => $to]
         );
         $repairIds = array_column($repairs, 'id');
@@ -184,7 +201,7 @@ class ReportsService
         $cogs = array_reduce($sales, fn($a, $s) => $a + array_reduce($itemsBySale[$s['id']] ?? [], fn($b, $it) => $b + (float) $it['qty'] * (float) $it['cost_price'], 0.0), 0.0);
         $grossProfit = $totalSales - $cogs;
         $totalExpenses = array_reduce($expenses, fn($a, $e) => $a + (float) $e['amount'], 0.0);
-        $repairRevenue = array_reduce($repairs, fn($a, $r) => $a + (float) $r['final_cost'], 0.0);
+        $repairRevenue = array_reduce($repairs, fn($a, $r) => $a + (float) $r['subtotal'], 0.0);
         $repairPartsCost = array_reduce($repairs, fn($a, $r) => $a + array_reduce($partsByRepair[$r['id']] ?? [], fn($b, $p) => $b + (float) $p['cost'], 0.0), 0.0);
         $netProfit = $grossProfit + ($repairRevenue - $repairPartsCost) - $totalExpenses;
 
