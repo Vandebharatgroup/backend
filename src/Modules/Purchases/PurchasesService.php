@@ -121,18 +121,16 @@ class PurchasesService
         });
     }
 
-    // Reverses the stock this purchase brought in and removes its records.
-    // Blocked once any payment has been recorded against it (amount_paid > 0)
-    // or once the stock it brought in has already been sold/used elsewhere,
-    // since either case would make the reversal inaccurate or go negative.
+    // Reverses the stock this purchase brought in and removes its records,
+    // including any payment-out entry recorded against it (so Payments & Dues
+    // doesn't end up with a dangling payment for a purchase that no longer
+    // exists). Still blocked if the stock it brought in has already been
+    // sold/used elsewhere, since reversing that would go negative.
     public static function deletePurchase(string $id): void
     {
         Db::transaction(function () use ($id) {
             $purchase = Db::findById('purchases', $id);
             if ($purchase === null) throw new ApiException('Purchase not found', 404);
-            if ((float) $purchase['amount_paid'] > 0) {
-                throw new ApiException('Cannot delete a purchase that already has a payment recorded against it', 400);
-            }
 
             $items = Db::all('SELECT * FROM purchase_items WHERE purchase_id = :id', ['id' => $id]);
             $pdo = Db::pdo();
@@ -148,6 +146,7 @@ class PurchasesService
 
             Db::exec('DELETE FROM purchase_items WHERE purchase_id = :id', ['id' => $id]);
             Db::exec("DELETE FROM ledger_entries WHERE type = 'purchase' AND ref_id = :id", ['id' => $id]);
+            Db::exec("DELETE FROM payments WHERE ref_type = 'purchase' AND ref_id = :id", ['id' => $id]);
             Db::exec('DELETE FROM purchases WHERE id = :id', ['id' => $id]);
         });
     }
