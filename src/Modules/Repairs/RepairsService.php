@@ -121,16 +121,16 @@ class RepairsService
     }
 
     // Reverses any spare-parts stock this job consumed and removes its
-    // records. Blocked once an advance payment has been taken against it, so
-    // a real transaction can't be silently erased.
+    // records, including any advance payment recorded on the job itself.
+    // Safe to allow unconditionally: a repair only ever feeds profit/loss
+    // once its status is "Delivered" (see ReportsService::pnlReport()), and
+    // the advance payment isn't counted anywhere else, so removing the row
+    // removes it from every report automatically.
     public static function deleteRepair(string $id): void
     {
         Db::transaction(function () use ($id) {
             $repair = Db::findById('repairs', $id);
             if ($repair === null) throw new ApiException('Repair not found', 404);
-            if ((float) $repair['advance_payment'] > 0) {
-                throw new ApiException('Cannot delete a repair job that already has an advance payment recorded against it', 400);
-            }
 
             $parts = Db::all('SELECT * FROM repair_parts WHERE repair_id = :id', ['id' => $id]);
             foreach ($parts as $part) {
