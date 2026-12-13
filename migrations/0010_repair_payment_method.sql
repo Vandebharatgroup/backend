@@ -1,0 +1,1 @@
+ALTER TABLE repairs ADD COLUMN payment_method VARCHAR(20) NOT NULL DEFAULT 'Cash';

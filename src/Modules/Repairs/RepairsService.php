@@ -84,6 +84,7 @@ class RepairsService
                 'reported_problem' => $b['reportedProblem'] ?? null, 'physical_damage' => $b['physicalDamage'] ?? '',
                 'accessories_received' => $b['accessoriesReceived'] ?? '', 'estimated_cost' => (float) ($b['estimatedCost'] ?? 0),
                 'service_charge' => $serviceCharge, 'gst_rate' => $gstRate, 'advance_payment' => $advancePayment,
+                'payment_method' => $b['paymentMethod'] ?? 'Cash',
                 'subtotal' => $serviceCharge, 'gst' => 0, 'cgst' => 0, 'sgst' => 0, 'igst' => 0,
                 'remaining_payment' => $serviceCharge - $advancePayment, 'final_cost' => $serviceCharge,
                 'assigned_technician' => $b['assignedTechnician'] ?? null, 'expected_delivery_date' => $b['expectedDeliveryDate'] ?? null,
@@ -143,6 +144,7 @@ class RepairsService
                 'accessories_received' => $b['accessoriesReceived'] ?? $repair['accessories_received'],
                 'estimated_cost' => (float) ($b['estimatedCost'] ?? $repair['estimated_cost']),
                 'service_charge' => $serviceCharge, 'gst_rate' => $gstRate, 'advance_payment' => $advancePayment,
+                'payment_method' => $b['paymentMethod'] ?? $repair['payment_method'],
                 'assigned_technician' => $b['assignedTechnician'] ?? $repair['assigned_technician'],
                 'expected_delivery_date' => $b['expectedDeliveryDate'] ?? $repair['expected_delivery_date'],
             ], self::computeTotals($id, $serviceCharge, $gstRate, $advancePayment)));
