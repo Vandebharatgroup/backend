@@ -13,6 +13,7 @@ class PurchasesRoutes
         $ctrl = new PurchasesController();
         $router->get('/api/purchases', [$ctrl, 'index'], $auth);
         $router->post('/api/purchases', [$ctrl, 'store'], $auth);
+        $router->put('/api/purchases/:id', [$ctrl, 'update'], $auth);
         $router->delete('/api/purchases/:id', [$ctrl, 'destroy'], $auth);
     }
 }

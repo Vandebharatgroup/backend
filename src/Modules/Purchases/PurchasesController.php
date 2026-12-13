@@ -34,6 +34,18 @@ class PurchasesController
         Response::json($c);
     }
 
+    public function update(Request $req): void
+    {
+        $data = PurchasesService::updatePurchase($req->param('id'), $req->body);
+        $items = $data['items'];
+        $supplierName = $data['supplier_name'];
+        unset($data['items'], $data['supplier_name']);
+        $c = CaseConvert::camelize($data);
+        $c['supplierName'] = $supplierName;
+        $c['items'] = CaseConvert::camelize($items);
+        Response::json($c);
+    }
+
     public function destroy(Request $req): void
     {
         PurchasesService::deletePurchase($req->param('id'));
