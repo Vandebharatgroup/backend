@@ -8,9 +8,23 @@ use App\Support\Db;
 
 class DashboardService
 {
-    public static function getDashboardData(): array
+    // $from/$to (optional, inclusive) scope the period-flow figures - sales,
+    // purchases, expenses, other income, repair revenue, top products/categories
+    // - to that date range. Point-in-time figures (stock value, cash/bank
+    // balances, receivables/payables, low-stock list, pending/completed repair
+    // counts) always reflect the current state regardless of the range, since
+    // "stock on hand as of last month" isn't a meaningful question the same way
+    // "sales during last month" is. "Today's Sales/Purchases" and the 14-day
+    // trend chart are likewise always anchored to today, not the selected range.
+    public static function getDashboardData(?string $from = null, ?string $to = null): array
     {
         $t = DateUtil::today();
+        $inRange = function (?string $date) use ($from, $to) {
+            if ($date === null) return false;
+            if ($from && $date < $from) return false;
+            if ($to && $date > $to) return false;
+            return true;
+        };
 
         $sales = Db::all('SELECT * FROM sales');
         $saleIds = array_column($sales, 'id');
@@ -24,8 +38,8 @@ class DashboardService
         unset($s);
 
         $purchases = Db::all('SELECT * FROM purchases');
-        $expenses = Db::all('SELECT amount FROM expenses');
-        $otherIncome = Db::all('SELECT amount FROM other_income');
+        $expenses = Db::all('SELECT amount, date FROM expenses');
+        $otherIncome = Db::all('SELECT amount, date FROM other_income');
 
         $repairs = Db::all('SELECT * FROM repairs');
         $repairIds = array_column($repairs, 'id');
@@ -46,22 +60,31 @@ class DashboardService
         $todaySales = array_filter($completedSales, fn($s) => $s['date'] === $t);
         $todayPurchases = array_filter($purchases, fn($p) => $p['date'] === $t);
 
+        $hasRange = $from || $to;
+        $rangedSales = $hasRange ? array_values(array_filter($completedSales, fn($s) => $inRange($s['date']))) : $completedSales;
+        $rangedPurchases = $hasRange ? array_values(array_filter($purchases, fn($p) => $inRange($p['date']))) : $purchases;
+        $rangedExpenses = $hasRange ? array_values(array_filter($expenses, fn($e) => $inRange($e['date']))) : $expenses;
+        $rangedOtherIncome = $hasRange ? array_values(array_filter($otherIncome, fn($e) => $inRange($e['date']))) : $otherIncome;
+
         $sum = fn(array $rows, string $field) => array_reduce($rows, fn($acc, $r) => $acc + (float) $r[$field], 0.0);
 
         // Revenue excludes GST - tax collected from a customer is money owed
         // to the government, not the shop's own income (see ReportsService::pnlReport()).
-        $totalSales = $sum($completedSales, 'subtotal');
-        $totalPurchases = $sum($purchases, 'total');
-        $cogs = array_reduce($completedSales, function ($acc, $s) {
+        $totalSales = $sum($rangedSales, 'subtotal');
+        $totalPurchases = $sum($rangedPurchases, 'total');
+        $cogs = array_reduce($rangedSales, function ($acc, $s) {
             return $acc + array_reduce($s['sale_items'], fn($a, $it) => $a + ((float) $it['qty'] * (float) $it['cost_price']), 0.0);
         }, 0.0);
         $grossProfit = $totalSales - $cogs;
-        $totalExpenses = $sum($expenses, 'amount');
-        $otherIncomeTotal = $sum($otherIncome, 'amount');
+        $totalExpenses = $sum($rangedExpenses, 'amount');
+        $otherIncomeTotal = $sum($rangedOtherIncome, 'amount');
 
         $deliveredRepairs = array_values(array_filter($repairs, fn($r) => $r['status'] === 'Delivered'));
-        $repairRevenue = $sum($deliveredRepairs, 'subtotal');
-        $repairPartsCost = array_reduce($deliveredRepairs, function ($acc, $r) {
+        $rangedDeliveredRepairs = $hasRange
+            ? array_values(array_filter($deliveredRepairs, fn($r) => $inRange($r['actual_delivery_date'])))
+            : $deliveredRepairs;
+        $repairRevenue = $sum($rangedDeliveredRepairs, 'subtotal');
+        $repairPartsCost = array_reduce($rangedDeliveredRepairs, function ($acc, $r) {
             return $acc + array_reduce($r['repair_parts'], fn($a, $p) => $a + (float) $p['cost'], 0.0);
         }, 0.0);
         $netProfit = $grossProfit + ($repairRevenue - $repairPartsCost) + $otherIncomeTotal - $totalExpenses;
@@ -93,7 +116,7 @@ class DashboardService
         $categoriesById = [];
         foreach ($categories as $c) $categoriesById[$c['id']] = $c;
 
-        foreach ($completedSales as $s) {
+        foreach ($rangedSales as $s) {
             foreach ($s['sale_items'] as $it) {
                 $prod = $productsById[$it['product_id']] ?? null;
                 $cat = $prod ? ($categoriesById[$prod['category_id']] ?? null) : null;

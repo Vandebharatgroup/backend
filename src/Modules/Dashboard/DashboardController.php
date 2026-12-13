@@ -9,6 +9,6 @@ class DashboardController
 {
     public function show(Request $req): void
     {
-        Response::json(DashboardService::getDashboardData());
+        Response::json(DashboardService::getDashboardData($req->queryParam('from'), $req->queryParam('to')));
     }
 }
