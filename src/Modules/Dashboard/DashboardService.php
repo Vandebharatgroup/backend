@@ -99,35 +99,54 @@ class DashboardService
         $receivables = array_reduce($rangedSales, fn($acc, $s) => $acc + max((float) $s['remaining'], 0), 0.0);
         $payables = array_reduce($rangedPurchases, fn($acc, $p) => $acc + max((float) $p['remaining'], 0), 0.0);
 
-        // Cash in Hand / Bank Balance = any manually-entered opening balance
-        // (cash_bank_accounts, usually unset/0) plus the net of every recorded
-        // cash movement: payments received/paid (sales, purchases, repairs -
-        // all logged in the shared `payments` ledger, each tagged with its own
-        // method), expenses paid out and other income received. With no range
-        // selected this nets the full history, i.e. the real running balance
-        // right now; with a range selected it's the net cash movement during
-        // that period only (can go negative - e.g. a period with more cash
-        // expenses than cash sales).
-        $isCash = fn($method) => strcasecmp((string) $method, 'Cash') === 0;
-        $cashDelta = 0.0;
-        $bankDelta = 0.0;
+        // Cash in Hand / Bank Balance (and the per-method breakdown below) = any
+        // manually-entered opening balance (cash_bank_accounts, usually
+        // unset/0) plus the net of every recorded movement for that method:
+        // payments received/paid (sales, purchases, repairs - all logged in
+        // the shared `payments` ledger, each tagged with its own method),
+        // expenses paid out and other income received. With no range selected
+        // this nets the full history, i.e. the real running balance right now;
+        // with a range selected it's the net movement during that period only
+        // (can go negative - e.g. a period with more expenses than sales on
+        // that method).
+        $normalizeMethod = fn($m) => trim((string) $m) !== '' ? trim((string) $m) : 'Cash';
+        $isCash = fn($method) => strcasecmp($normalizeMethod($method), 'Cash') === 0;
+        // Seed the known methods at 0 so their cards always render, even with
+        // no transactions yet on that method (matches Cash in Hand always showing).
+        $methodDelta = ['Cash' => 0.0, 'UPI' => 0.0, 'Card' => 0.0, 'Bank Transfer' => 0.0];
+        $bump = function (string $method, float $amount) use (&$methodDelta, $normalizeMethod) {
+            $m = $normalizeMethod($method);
+            $methodDelta[$m] = ($methodDelta[$m] ?? 0.0) + $amount;
+        };
         foreach ($rangedPayments as $p) {
-            $amt = (float) $p['amount'] * ($p['type'] === 'payment_in' ? 1 : -1);
-            if ($isCash($p['method'])) $cashDelta += $amt; else $bankDelta += $amt;
+            $bump($p['method'], (float) $p['amount'] * ($p['type'] === 'payment_in' ? 1 : -1));
         }
         foreach ($rangedExpenses as $e) {
-            if ($isCash($e['payment_method'])) $cashDelta -= (float) $e['amount']; else $bankDelta -= (float) $e['amount'];
+            $bump($e['payment_method'], -(float) $e['amount']);
         }
         foreach ($rangedOtherIncome as $o) {
-            if ($isCash($o['payment_method'])) $cashDelta += (float) $o['amount']; else $bankDelta += (float) $o['amount'];
+            $bump($o['payment_method'], (float) $o['amount']);
         }
 
         $cashAccount = null;
         foreach ($cashBank as $a) if ($a['type'] === 'cash') { $cashAccount = $a; break; }
         $cashOpening = $hasRange ? 0.0 : (float) ($cashAccount['balance'] ?? 0);
         $bankOpening = $hasRange ? 0.0 : array_reduce($cashBank, fn($acc, $a) => $a['type'] !== 'cash' ? $acc + (float) $a['balance'] : $acc, 0.0);
-        $cashInHand = $cashOpening + $cashDelta;
+
+        $cashInHand = $cashOpening + ($methodDelta['Cash'] ?? 0.0);
+        $bankDelta = array_reduce(array_keys($methodDelta), fn($acc, $m) => $isCash($m) ? $acc : $acc + $methodDelta[$m], 0.0);
         $bankBalance = $bankOpening + $bankDelta;
+
+        // Every method actually seen in the data, in a stable display order
+        // (the 3 known non-cash methods first, then anything unexpected).
+        $knownOrder = ['UPI', 'Card', 'Bank Transfer'];
+        $otherMethods = array_values(array_diff(array_keys($methodDelta), array_merge(['Cash'], $knownOrder)));
+        sort($otherMethods);
+        $methodBalances = [];
+        foreach (array_merge($knownOrder, $otherMethods) as $m) {
+            if (!array_key_exists($m, $methodDelta)) continue;
+            $methodBalances[] = ['method' => $m, 'balance' => $methodDelta[$m]];
+        }
 
         $lowStock = array_values(array_filter($products, fn($p) => (float) $p['current_stock'] <= (float) $p['min_stock_alert']));
         $rangedRepairs = $hasRange ? array_values(array_filter($repairs, fn($r) => $inRange($r['received_date']))) : $repairs;
@@ -170,7 +189,7 @@ class DashboardService
             'todayPurchases' => $sum($todayPurchases, 'total'),
             'totalSales' => $totalSales, 'totalPurchases' => $totalPurchases, 'grossProfit' => $grossProfit,
             'netProfit' => $netProfit, 'stockValue' => $stockValue, 'cashInHand' => (float) $cashInHand,
-            'bankBalance' => $bankBalance, 'receivables' => $receivables, 'payables' => $payables,
+            'bankBalance' => $bankBalance, 'methodBalances' => $methodBalances, 'receivables' => $receivables, 'payables' => $payables,
             'totalExpenses' => $totalExpenses, 'otherIncome' => $otherIncomeTotal, 'lowStockCount' => count($lowStock),
             'lowStock' => CaseConvert::camelize(array_slice($lowStock, 0, 10)), 'pendingRepairs' => $pendingRepairs,
             'completedRepairs' => $completedRepairsCount, 'dailySales' => $dailySales,
