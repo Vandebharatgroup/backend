@@ -98,6 +98,23 @@ class RepairsService
 
             Db::updateById('repairs', $repairId, self::computeTotals($repairId, $serviceCharge, $gstRate, $advancePayment));
 
+            // Mirrors SalesService/PurchasesService: logs the initial advance into
+            // the shared payments ledger (tagged with this job's own payment
+            // method) so DashboardService's cash/bank balance calc can treat
+            // sales, purchases and repairs the same way, instead of only seeing
+            // the running advance_payment total with no method attached.
+            if ($advancePayment > 0) {
+                Db::exec(
+                    'INSERT INTO payments (id, type, party_type, party_id, party_name, amount, method, date, ref_type, ref_id, created_at)
+                     VALUES (:id, :type, :party_type, :party_id, :party_name, :amount, :method, :date, :ref_type, :ref_id, :created_at)',
+                    [
+                        'id' => Uuid::v4(), 'type' => 'payment_in', 'party_type' => 'customer', 'party_id' => $customerId,
+                        'party_name' => $customer['name'], 'amount' => $advancePayment, 'method' => $b['paymentMethod'] ?? 'Cash',
+                        'date' => date('Y-m-d'), 'ref_type' => 'repair', 'ref_id' => $repairId, 'created_at' => $now,
+                    ]
+                );
+            }
+
             return Db::findById('repairs', $repairId);
         });
     }

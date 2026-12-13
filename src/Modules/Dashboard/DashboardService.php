@@ -8,14 +8,14 @@ use App\Support\Db;
 
 class DashboardService
 {
-    // $from/$to (optional, inclusive) scope the period-flow figures - sales,
-    // purchases, expenses, other income, repair revenue, top products/categories
-    // - to that date range. Point-in-time figures (stock value, cash/bank
-    // balances, receivables/payables, low-stock list, pending/completed repair
-    // counts) always reflect the current state regardless of the range, since
-    // "stock on hand as of last month" isn't a meaningful question the same way
-    // "sales during last month" is. "Today's Sales/Purchases" and the 14-day
-    // trend chart are likewise always anchored to today, not the selected range.
+    // $from/$to (optional, inclusive) scope every figure that can honestly be
+    // recomputed for a past period - sales, purchases, expenses, other income,
+    // repair revenue, cash/bank movement, receivables/payables, pending/completed
+    // repair counts, top products/categories. Stock value and the low-stock list
+    // stay current-state-only: there's no daily stock-on-hand ledger in this
+    // system, so "stock value as of last year" has no real answer to give.
+    // "Today's Sales/Purchases" and the 14-day trend chart are likewise always
+    // anchored to today, not the selected range.
     public static function getDashboardData(?string $from = null, ?string $to = null): array
     {
         $t = DateUtil::today();
@@ -38,8 +38,8 @@ class DashboardService
         unset($s);
 
         $purchases = Db::all('SELECT * FROM purchases');
-        $expenses = Db::all('SELECT amount, date FROM expenses');
-        $otherIncome = Db::all('SELECT amount, date FROM other_income');
+        $expenses = Db::all('SELECT amount, date, payment_method FROM expenses');
+        $otherIncome = Db::all('SELECT amount, date, payment_method FROM other_income');
 
         $repairs = Db::all('SELECT * FROM repairs');
         $repairIds = array_column($repairs, 'id');
@@ -55,6 +55,7 @@ class DashboardService
         $products = Db::all('SELECT * FROM products');
         $categories = Db::all('SELECT * FROM categories');
         $cashBank = Db::all('SELECT * FROM cash_bank_accounts');
+        $paymentsAll = Db::all('SELECT type, method, amount, date FROM payments');
 
         $completedSales = array_values(array_filter($sales, fn($s) => $s['status'] !== 'return'));
         $todaySales = array_filter($completedSales, fn($s) => $s['date'] === $t);
@@ -65,6 +66,7 @@ class DashboardService
         $rangedPurchases = $hasRange ? array_values(array_filter($purchases, fn($p) => $inRange($p['date']))) : $purchases;
         $rangedExpenses = $hasRange ? array_values(array_filter($expenses, fn($e) => $inRange($e['date']))) : $expenses;
         $rangedOtherIncome = $hasRange ? array_values(array_filter($otherIncome, fn($e) => $inRange($e['date']))) : $otherIncome;
+        $rangedPayments = $hasRange ? array_values(array_filter($paymentsAll, fn($p) => $inRange($p['date']))) : $paymentsAll;
 
         $sum = fn(array $rows, string $field) => array_reduce($rows, fn($acc, $r) => $acc + (float) $r[$field], 0.0);
 
@@ -90,17 +92,47 @@ class DashboardService
         $netProfit = $grossProfit + ($repairRevenue - $repairPartsCost) + $otherIncomeTotal - $totalExpenses;
 
         $stockValue = array_reduce($products, fn($acc, $p) => $acc + (float) $p['current_stock'] * (float) $p['purchase_price'], 0.0);
-        $receivables = array_reduce($completedSales, fn($acc, $s) => $acc + max((float) $s['remaining'], 0), 0.0);
-        $payables = array_reduce($purchases, fn($acc, $p) => $acc + max((float) $p['remaining'], 0), 0.0);
+        // Receivables/Payables scoped to the range = what's still outstanding
+        // from sales/purchases *dated within that period* - not "everything
+        // anyone still owes right now" once a range is picked, so this moves
+        // together with the other period figures above.
+        $receivables = array_reduce($rangedSales, fn($acc, $s) => $acc + max((float) $s['remaining'], 0), 0.0);
+        $payables = array_reduce($rangedPurchases, fn($acc, $p) => $acc + max((float) $p['remaining'], 0), 0.0);
+
+        // Cash in Hand / Bank Balance = any manually-entered opening balance
+        // (cash_bank_accounts, usually unset/0) plus the net of every recorded
+        // cash movement: payments received/paid (sales, purchases, repairs -
+        // all logged in the shared `payments` ledger, each tagged with its own
+        // method), expenses paid out and other income received. With no range
+        // selected this nets the full history, i.e. the real running balance
+        // right now; with a range selected it's the net cash movement during
+        // that period only (can go negative - e.g. a period with more cash
+        // expenses than cash sales).
+        $isCash = fn($method) => strcasecmp((string) $method, 'Cash') === 0;
+        $cashDelta = 0.0;
+        $bankDelta = 0.0;
+        foreach ($rangedPayments as $p) {
+            $amt = (float) $p['amount'] * ($p['type'] === 'payment_in' ? 1 : -1);
+            if ($isCash($p['method'])) $cashDelta += $amt; else $bankDelta += $amt;
+        }
+        foreach ($rangedExpenses as $e) {
+            if ($isCash($e['payment_method'])) $cashDelta -= (float) $e['amount']; else $bankDelta -= (float) $e['amount'];
+        }
+        foreach ($rangedOtherIncome as $o) {
+            if ($isCash($o['payment_method'])) $cashDelta += (float) $o['amount']; else $bankDelta += (float) $o['amount'];
+        }
 
         $cashAccount = null;
         foreach ($cashBank as $a) if ($a['type'] === 'cash') { $cashAccount = $a; break; }
-        $cashInHand = $cashAccount['balance'] ?? 0;
-        $bankBalance = array_reduce($cashBank, fn($acc, $a) => $a['type'] !== 'cash' ? $acc + (float) $a['balance'] : $acc, 0.0);
+        $cashOpening = $hasRange ? 0.0 : (float) ($cashAccount['balance'] ?? 0);
+        $bankOpening = $hasRange ? 0.0 : array_reduce($cashBank, fn($acc, $a) => $a['type'] !== 'cash' ? $acc + (float) $a['balance'] : $acc, 0.0);
+        $cashInHand = $cashOpening + $cashDelta;
+        $bankBalance = $bankOpening + $bankDelta;
 
         $lowStock = array_values(array_filter($products, fn($p) => (float) $p['current_stock'] <= (float) $p['min_stock_alert']));
-        $pendingRepairs = count(array_filter($repairs, fn($r) => !in_array($r['status'], ['Delivered', 'Cancelled'], true)));
-        $completedRepairsCount = count($deliveredRepairs);
+        $rangedRepairs = $hasRange ? array_values(array_filter($repairs, fn($r) => $inRange($r['received_date']))) : $repairs;
+        $pendingRepairs = count(array_filter($rangedRepairs, fn($r) => !in_array($r['status'], ['Delivered', 'Cancelled'], true)));
+        $completedRepairsCount = count($rangedDeliveredRepairs);
 
         $dailySales = [];
         for ($i = 13; $i >= 0; $i--) {
