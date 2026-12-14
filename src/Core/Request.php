@@ -2,6 +2,8 @@
 
 namespace App\Core;
 
+use App\Support\ApiException;
+
 class Request
 {
     public string $method;
@@ -42,11 +44,42 @@ class Request
         return $out;
     }
 
+    // When an upload's raw body exceeds php.ini's post_max_size, PHP discards
+    // the whole request body before this code ever runs - $_POST/$_FILES and
+    // php://input all come back empty, with nothing distinguishing it from a
+    // genuinely empty request. That silent failure is exactly what a user
+    // sees as "the image just doesn't upload, no error" - so check the
+    // Content-Length against the configured limit up front and fail loudly.
+    private function checkBodyNotTruncated(): void
+    {
+        $limit = self::iniBytes(ini_get('post_max_size'));
+        $length = (int) ($_SERVER['CONTENT_LENGTH'] ?? 0);
+        if ($limit > 0 && $length > $limit) {
+            $limitMb = round($limit / 1024 / 1024, 1);
+            throw new ApiException("That file is too large for this server to accept (max {$limitMb}MB). Try a smaller photo.", 413);
+        }
+    }
+
+    private static function iniBytes(string $val): int
+    {
+        $val = trim($val);
+        if ($val === '') return 0;
+        $unit = strtolower(substr($val, -1));
+        $num = (int) $val;
+        return match ($unit) {
+            'g' => $num * 1024 * 1024 * 1024,
+            'm' => $num * 1024 * 1024,
+            'k' => $num * 1024,
+            default => (int) $val,
+        };
+    }
+
     private function parseBody(): array
     {
         $contentType = $this->headers['content-type'] ?? '';
 
         if (str_contains($contentType, 'multipart/form-data')) {
+            $this->checkBodyNotTruncated();
             // PHP only auto-parses multipart bodies into $_POST/$_FILES for POST
             // requests; php://input is left empty for those (PHP consumes the
             // stream itself), so a POST must read the superglobals instead of
