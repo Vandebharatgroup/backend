@@ -28,7 +28,7 @@ class App
         }
 
         $request = new Request();
-        $match = $this->router->match($request->method, $request->path);
+        $match = $this->router->match($request->routeMethod, $request->path);
 
         if ($match === null) {
             // Not an API route: if the built React SPA is present, hand it the
@@ -110,6 +110,6 @@ class App
         header("Access-Control-Allow-Origin: $origin");
         header('Vary: Origin');
         header('Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS');
-        header('Access-Control-Allow-Headers: Content-Type, Authorization');
+        header('Access-Control-Allow-Headers: Content-Type, Authorization, X-HTTP-Method-Override');
     }
 }

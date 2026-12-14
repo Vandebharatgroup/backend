@@ -7,6 +7,10 @@ use App\Support\ApiException;
 class Request
 {
     public string $method;
+    // The method used for ROUTING. Equal to $method except when a POST
+    // carries an X-HTTP-Method-Override header - see parseBody() for why
+    // multipart uploads are sent that way for PUT endpoints.
+    public string $routeMethod;
     public string $path;
     public array $query;
     public array $params = [];
@@ -23,6 +27,11 @@ class Request
         $this->query = $_GET ?? [];
         $this->files = [];
         $this->headers = self::collectHeaders();
+        $this->routeMethod = $this->method;
+        $override = $this->headers['x-http-method-override'] ?? null;
+        if ($this->method === 'POST' && $override) {
+            $this->routeMethod = strtoupper($override);
+        }
         $this->body = $this->parseBody();
     }
 

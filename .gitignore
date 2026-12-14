@@ -2,8 +2,8 @@ vendor/
 node_modules/
 .env
 .env.local
-uploads/*
-!uploads/.gitkeep
+public/uploads/*
+!public/uploads/.gitkeep
 *.log
 .DS_Store
 Thumbs.db

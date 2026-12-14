@@ -15,7 +15,7 @@ class CatalogProductsController
     private function toRow(array $b, ?string $imagePath): array
     {
         $row = [
-            'section_id' => $b['sectionId'] ?? null,
+            'section_id' => (!isset($b['sectionId']) || $b['sectionId'] === '' || $b['sectionId'] === null) ? null : $b['sectionId'],
             'name' => $b['name'] ?? null,
             'description' => $b['description'] ?? null,
             'price' => (!isset($b['price']) || $b['price'] === '' || $b['price'] === null) ? null : (float) $b['price'],
