@@ -166,6 +166,30 @@ class RepairsService
                 'expected_delivery_date' => $b['expectedDeliveryDate'] ?? $repair['expected_delivery_date'],
             ], self::computeTotals($id, $serviceCharge, $gstRate, $advancePayment)));
 
+            // Editing a job can be the only place its advance payment is ever
+            // set (e.g. created at 0, then paid later) - without this, raising
+            // it here would update the repair row but never reach the shared
+            // payments ledger, so Dashboard's cash/bank balances would silently
+            // miss it. Logs just the delta over whatever's already recorded for
+            // this repair (same subtraction used by the 0011 backfill), so
+            // repeated edits/recordPayment calls can't double-count.
+            $alreadyRecorded = (float) (Db::one(
+                "SELECT COALESCE(SUM(amount), 0) AS total FROM payments WHERE ref_type = 'repair' AND ref_id = :id",
+                ['id' => $id]
+            )['total'] ?? 0);
+            $delta = $advancePayment - $alreadyRecorded;
+            if ($delta > 0.0001) {
+                Db::exec(
+                    'INSERT INTO payments (id, type, party_type, party_id, party_name, amount, method, date, ref_type, ref_id, created_at)
+                     VALUES (:id, :type, :party_type, :party_id, :party_name, :amount, :method, :date, :ref_type, :ref_id, :created_at)',
+                    [
+                        'id' => Uuid::v4(), 'type' => 'payment_in', 'party_type' => 'customer', 'party_id' => $repair['customer_id'],
+                        'party_name' => $repair['customer_name'], 'amount' => $delta, 'method' => $b['paymentMethod'] ?? $repair['payment_method'],
+                        'date' => date('Y-m-d'), 'ref_type' => 'repair', 'ref_id' => $id, 'created_at' => gmdate('Y-m-d H:i:s'),
+                    ]
+                );
+            }
+
             $repair = Db::findById('repairs', $id);
             $repair['parts_used'] = Db::all('SELECT * FROM repair_parts WHERE repair_id = :id', ['id' => $id]);
             return $repair;

@@ -192,7 +192,7 @@ class DashboardService
             'bankBalance' => $bankBalance, 'methodBalances' => $methodBalances, 'receivables' => $receivables, 'payables' => $payables,
             'totalExpenses' => $totalExpenses, 'otherIncome' => $otherIncomeTotal, 'lowStockCount' => count($lowStock),
             'lowStock' => CaseConvert::camelize(array_slice($lowStock, 0, 10)), 'pendingRepairs' => $pendingRepairs,
-            'completedRepairs' => $completedRepairsCount, 'dailySales' => $dailySales,
+            'completedRepairs' => $completedRepairsCount, 'repairRevenue' => $repairRevenue, 'dailySales' => $dailySales,
             'categorySales' => $categorySales, 'topProducts' => $topProducts,
         ];
     }
