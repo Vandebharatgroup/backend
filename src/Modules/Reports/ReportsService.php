@@ -19,8 +19,11 @@ class ReportsService
     public static function salesReport(?string $from, ?string $to): array
     {
         [$where, $params] = self::dateFilter($from, $to);
+        // Includes return rows (negative mirror sales, see SalesService::
+        // returnSale) rather than hiding them, so the report reconciles with
+        // what actually happened instead of silently overstating revenue.
         $rows = Db::all(
-            "SELECT s.*, c.name AS customer_name FROM sales s JOIN customers c ON c.id = s.customer_id WHERE s.status <> 'return' $where",
+            "SELECT s.*, c.name AS customer_name FROM sales s JOIN customers c ON c.id = s.customer_id WHERE 1=1 $where",
             $params
         );
         return array_map(function ($row) {
@@ -60,7 +63,14 @@ class ReportsService
     public static function gstReport(?string $from, ?string $to): array
     {
         [$where, $params] = self::dateFilter($from, $to);
-        $sales = Db::all("SELECT * FROM sales WHERE status <> 'return' $where", $params);
+        // Return rows stay in: their subtotal/gst/cgst/sgst/igst are already
+        // negated at the row level (see SalesService::returnSale), so
+        // excluding them here would overstate both taxable value and GST
+        // collected. sale_items are NOT negated on a return though - only the
+        // parent row is - so the HSN-wise breakdown below sign-flips per item
+        // based on its parent sale's status instead.
+        $sales = Db::all("SELECT * FROM sales WHERE 1=1 $where", $params);
+        $statusBySale = array_column($sales, 'status', 'id');
         $saleIds = array_column($sales, 'id');
         $items = $saleIds === [] ? [] : Db::all(
             'SELECT * FROM sale_items WHERE sale_id IN (' . implode(',', array_fill(0, count($saleIds), '?')) . ')',
@@ -90,10 +100,11 @@ class ReportsService
 
         $hsnMap = [];
         foreach ($items as $it) {
+            $sign = ($statusBySale[$it['sale_id']] ?? null) === 'return' ? -1 : 1;
             $hsn = $hsnOf[$it['product_id']] ?? 'NA';
             if (!isset($hsnMap[$hsn])) $hsnMap[$hsn] = ['hsn' => $hsn, 'taxableValue' => 0.0, 'gst' => 0.0];
-            $hsnMap[$hsn]['taxableValue'] += (float) $it['qty'] * (float) $it['rate'];
-            $hsnMap[$hsn]['gst'] += round((float) $it['qty'] * (float) $it['rate'] * (float) $it['gst_rate'] / 100);
+            $hsnMap[$hsn]['taxableValue'] += $sign * (float) $it['qty'] * (float) $it['rate'];
+            $hsnMap[$hsn]['gst'] += $sign * round((float) $it['qty'] * (float) $it['rate'] * (float) $it['gst_rate'] / 100);
         }
 
         $totalTaxable = array_reduce($sales, fn($a, $s) => $a + (float) $s['subtotal'], 0.0)
@@ -121,7 +132,12 @@ class ReportsService
     public static function pnlReport(?string $from, ?string $to): array
     {
         [$where, $params] = self::dateFilter($from, $to);
-        $sales = Db::all("SELECT * FROM sales WHERE status <> 'return' $where", $params);
+        // See gstReport() above: a return's own row is already negated, but
+        // its sale_items are not, so item-derived figures (COGS) below
+        // sign-flip per item's parent sale status instead of excluding
+        // returns outright.
+        $sales = Db::all("SELECT * FROM sales WHERE 1=1 $where", $params);
+        $statusBySale = array_column($sales, 'status', 'id');
         $saleIds = array_column($sales, 'id');
         $saleItems = $saleIds === [] ? [] : Db::all(
             'SELECT * FROM sale_items WHERE sale_id IN (' . implode(',', array_fill(0, count($saleIds), '?')) . ')',
@@ -149,7 +165,10 @@ class ReportsService
         // to the government, not the shop's own income, so profit must be
         // measured against the taxable (subtotal) value, not the GST-inclusive total.
         $totalSales = array_reduce($sales, fn($a, $s) => $a + (float) $s['subtotal'], 0.0);
-        $cogs = array_reduce($sales, fn($a, $s) => $a + array_reduce($itemsBySale[$s['id']] ?? [], fn($b, $it) => $b + (float) $it['qty'] * (float) $it['cost_price'], 0.0), 0.0);
+        $cogs = array_reduce($sales, function ($a, $s) use ($itemsBySale) {
+            $sign = $s['status'] === 'return' ? -1 : 1;
+            return $a + $sign * array_reduce($itemsBySale[$s['id']] ?? [], fn($b, $it) => $b + (float) $it['qty'] * (float) $it['cost_price'], 0.0);
+        }, 0.0);
         $grossProfit = $totalSales - $cogs;
         $totalExpenses = array_reduce($expenses, fn($a, $e) => $a + (float) $e['amount'], 0.0);
         $otherIncomeTotal = array_reduce($otherIncome, fn($a, $e) => $a + (float) $e['amount'], 0.0);
@@ -165,7 +184,10 @@ class ReportsService
 
     private static function periodMetrics(string $from, string $to): array
     {
-        $sales = Db::all("SELECT * FROM sales WHERE status <> 'return' AND date >= :from AND date <= :to", ['from' => $from, 'to' => $to]);
+        // See pnlReport() above: a return's row is already negated but its
+        // items are not, so COGS/top-products/top-categories below sign-flip
+        // per item's parent sale status instead of excluding returns outright.
+        $sales = Db::all("SELECT * FROM sales WHERE date >= :from AND date <= :to", ['from' => $from, 'to' => $to]);
         $saleIds = array_column($sales, 'id');
         $saleItems = $saleIds === [] ? [] : Db::all(
             'SELECT * FROM sale_items WHERE sale_id IN (' . implode(',', array_fill(0, count($saleIds), '?')) . ')',
@@ -198,7 +220,10 @@ class ReportsService
         // Revenue excludes GST - see pnlReport() above for why.
         $totalSales = array_reduce($sales, fn($a, $s) => $a + (float) $s['subtotal'], 0.0);
         $totalPurchases = array_reduce($purchases, fn($a, $p) => $a + (float) $p['total'], 0.0);
-        $cogs = array_reduce($sales, fn($a, $s) => $a + array_reduce($itemsBySale[$s['id']] ?? [], fn($b, $it) => $b + (float) $it['qty'] * (float) $it['cost_price'], 0.0), 0.0);
+        $cogs = array_reduce($sales, function ($a, $s) use ($itemsBySale) {
+            $sign = $s['status'] === 'return' ? -1 : 1;
+            return $a + $sign * array_reduce($itemsBySale[$s['id']] ?? [], fn($b, $it) => $b + (float) $it['qty'] * (float) $it['cost_price'], 0.0);
+        }, 0.0);
         $grossProfit = $totalSales - $cogs;
         $totalExpenses = array_reduce($expenses, fn($a, $e) => $a + (float) $e['amount'], 0.0);
         $repairRevenue = array_reduce($repairs, fn($a, $r) => $a + (float) $r['subtotal'], 0.0);
@@ -208,8 +233,9 @@ class ReportsService
         $prodSales = [];
         $catSales = [];
         foreach ($sales as $s) {
+            $sign = $s['status'] === 'return' ? -1 : 1;
             foreach ($itemsBySale[$s['id']] ?? [] as $it) {
-                $value = (float) $it['qty'] * (float) $it['rate'];
+                $value = $sign * (float) $it['qty'] * (float) $it['rate'];
                 $prodSales[$it['product_name']] = ($prodSales[$it['product_name']] ?? 0) + $value;
                 $prod = $productsById[$it['product_id']] ?? null;
                 $cat = $prod ? ($categoriesById[$prod['category_id']] ?? null) : null;
