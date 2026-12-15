@@ -57,7 +57,15 @@ class DashboardService
         $cashBank = Db::all('SELECT * FROM cash_bank_accounts');
         $paymentsAll = Db::all('SELECT type, method, amount, date FROM payments');
 
-        $completedSales = array_values(array_filter($sales, fn($s) => $s['status'] !== 'return'));
+        // A return is stored as a second, negative mirror row (see
+        // SalesService::returnSale) - its subtotal/total/remaining are already
+        // negated at the row level, so it must stay IN this set for every sum
+        // that reads those fields directly (totalSales, dailySales, today's
+        // sales, receivables) in order to actually net the original sale back
+        // out. Only sale_items-derived aggregates (COGS, top products,
+        // category sales) need special handling below, since an item row's
+        // own qty/rate/cost_price are never negated - just the parent sale's.
+        $completedSales = $sales;
         $todaySales = array_filter($completedSales, fn($s) => $s['date'] === $t);
         $todayPurchases = array_filter($purchases, fn($p) => $p['date'] === $t);
 
@@ -75,7 +83,8 @@ class DashboardService
         $totalSales = $sum($rangedSales, 'subtotal');
         $totalPurchases = $sum($rangedPurchases, 'total');
         $cogs = array_reduce($rangedSales, function ($acc, $s) {
-            return $acc + array_reduce($s['sale_items'], fn($a, $it) => $a + ((float) $it['qty'] * (float) $it['cost_price']), 0.0);
+            $sign = $s['status'] === 'return' ? -1 : 1;
+            return $acc + array_reduce($s['sale_items'], fn($a, $it) => $a + $sign * ((float) $it['qty'] * (float) $it['cost_price']), 0.0);
         }, 0.0);
         $grossProfit = $totalSales - $cogs;
         $totalExpenses = $sum($rangedExpenses, 'amount');
@@ -168,11 +177,12 @@ class DashboardService
         foreach ($categories as $c) $categoriesById[$c['id']] = $c;
 
         foreach ($rangedSales as $s) {
+            $sign = $s['status'] === 'return' ? -1 : 1;
             foreach ($s['sale_items'] as $it) {
                 $prod = $productsById[$it['product_id']] ?? null;
                 $cat = $prod ? ($categoriesById[$prod['category_id']] ?? null) : null;
                 $cname = $cat ? $cat['name'] : 'Other';
-                $value = (float) $it['qty'] * (float) $it['rate'];
+                $value = $sign * (float) $it['qty'] * (float) $it['rate'];
                 $catSales[$cname] = ($catSales[$cname] ?? 0) + $value;
                 $prodSales[$it['product_name']] = ($prodSales[$it['product_name']] ?? 0) + $value;
             }

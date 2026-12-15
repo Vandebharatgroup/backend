@@ -200,6 +200,9 @@ class SalesService
             $sale = Db::findById('sales', $saleId);
             if ($sale === null) throw new ApiException('Sale not found', 400);
             if ($sale['status'] === 'return') throw new ApiException('Already a return', 400);
+            if (Db::one('SELECT id FROM sales WHERE invoice_no = :inv', ['inv' => 'SRET-' . $sale['invoice_no']]) !== null) {
+                throw new ApiException('This sale has already been returned', 400);
+            }
 
             $items = Db::all('SELECT * FROM sale_items WHERE sale_id = :id', ['id' => $saleId]);
             foreach ($items as $item) {
@@ -240,6 +243,24 @@ class SalesService
                  VALUES (:id, :date, :type, :ref_id, :debit, :credit, :amount, :created_at)',
                 ['id' => Uuid::v4(), 'date' => $today, 'type' => 'sale_return', 'ref_id' => $returnId, 'debit' => 'Sales Revenue', 'credit' => 'Accounts Receivable/Cash', 'amount' => $sale['total'], 'created_at' => $now]
             );
+
+            // Whatever cash/UPI/etc the customer actually paid needs to leave
+            // the books again (it was handed back), and whatever was still
+            // unpaid is no longer owed - the product came back, so there's
+            // nothing left to collect on it.
+            if ((float) $sale['amount_paid'] > 0) {
+                $customer = Db::findById('customers', $sale['customer_id']);
+                Db::exec(
+                    'INSERT INTO payments (id, type, party_type, party_id, party_name, amount, method, date, ref_type, ref_id, created_at)
+                     VALUES (:id, :type, :party_type, :party_id, :party_name, :amount, :method, :date, :ref_type, :ref_id, :created_at)',
+                    [
+                        'id' => Uuid::v4(), 'type' => 'payment_out', 'party_type' => 'customer', 'party_id' => $sale['customer_id'],
+                        'party_name' => $customer['name'] ?? 'Customer', 'amount' => $sale['amount_paid'], 'method' => $sale['payment_method'],
+                        'date' => $today, 'ref_type' => 'sale_return', 'ref_id' => $returnId, 'created_at' => $now,
+                    ]
+                );
+            }
+            Db::exec('UPDATE sales SET remaining = 0 WHERE id = :id', ['id' => $saleId]);
 
             return Db::findById('sales', $returnId);
         });
