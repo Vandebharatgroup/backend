@@ -119,7 +119,7 @@ class SalesService
                     ? (float) $item['gstRate']
                     : ($product !== null ? (float) $product['gst_rate'] : 0);
                 $productName = $product !== null ? $product['name'] : (string) ($item['name'] ?? 'Custom Item');
-                $costPrice = $product !== null ? (float) $product['purchase_price'] : 0;
+                $costPrice = $product !== null ? (float) $product['purchase_price'] : (float) ($item['costPrice'] ?? 0);
 
                 $subtotal += $qty * $rate;
                 $gst += round($qty * $rate * $gstRate / 100, 2);
