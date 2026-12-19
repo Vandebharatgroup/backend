@@ -40,6 +40,11 @@ class DashboardService
         $purchases = Db::all('SELECT * FROM purchases');
         $expenses = Db::all('SELECT amount, date, payment_method FROM expenses');
         $otherIncome = Db::all('SELECT amount, date, payment_method FROM other_income');
+        // Investment is capital the owner put in (or takes back) to fund
+        // expenses/purchases - it moves cash/bank balances exactly like a
+        // sale or expense does, but it is NOT revenue, so it must never touch
+        // grossProfit/netProfit below, only the cash-position math.
+        $investments = Db::all('SELECT amount, date, payment_method FROM investments');
 
         $repairs = Db::all('SELECT * FROM repairs');
         $repairIds = array_column($repairs, 'id');
@@ -74,6 +79,7 @@ class DashboardService
         $rangedPurchases = $hasRange ? array_values(array_filter($purchases, fn($p) => $inRange($p['date']))) : $purchases;
         $rangedExpenses = $hasRange ? array_values(array_filter($expenses, fn($e) => $inRange($e['date']))) : $expenses;
         $rangedOtherIncome = $hasRange ? array_values(array_filter($otherIncome, fn($e) => $inRange($e['date']))) : $otherIncome;
+        $rangedInvestments = $hasRange ? array_values(array_filter($investments, fn($i) => $inRange($i['date']))) : $investments;
         $rangedPayments = $hasRange ? array_values(array_filter($paymentsAll, fn($p) => $inRange($p['date']))) : $paymentsAll;
 
         $sum = fn(array $rows, string $field) => array_reduce($rows, fn($acc, $r) => $acc + (float) $r[$field], 0.0);
@@ -89,6 +95,7 @@ class DashboardService
         $grossProfit = $totalSales - $cogs;
         $totalExpenses = $sum($rangedExpenses, 'amount');
         $otherIncomeTotal = $sum($rangedOtherIncome, 'amount');
+        $totalInvestment = $sum($rangedInvestments, 'amount');
 
         $deliveredRepairs = array_values(array_filter($repairs, fn($r) => $r['status'] === 'Delivered'));
         $rangedDeliveredRepairs = $hasRange
@@ -135,6 +142,9 @@ class DashboardService
         }
         foreach ($rangedOtherIncome as $o) {
             $bump($o['payment_method'], (float) $o['amount']);
+        }
+        foreach ($rangedInvestments as $i) {
+            $bump($i['payment_method'], (float) $i['amount']);
         }
 
         $cashAccount = null;
@@ -200,7 +210,7 @@ class DashboardService
             'totalSales' => $totalSales, 'totalPurchases' => $totalPurchases, 'grossProfit' => $grossProfit,
             'netProfit' => $netProfit, 'stockValue' => $stockValue, 'cashInHand' => (float) $cashInHand,
             'bankBalance' => $bankBalance, 'methodBalances' => $methodBalances, 'receivables' => $receivables, 'payables' => $payables,
-            'totalExpenses' => $totalExpenses, 'otherIncome' => $otherIncomeTotal, 'lowStockCount' => count($lowStock),
+            'totalExpenses' => $totalExpenses, 'otherIncome' => $otherIncomeTotal, 'totalInvestment' => $totalInvestment, 'lowStockCount' => count($lowStock),
             'lowStock' => CaseConvert::camelize(array_slice($lowStock, 0, 10)), 'pendingRepairs' => $pendingRepairs,
             'completedRepairs' => $completedRepairsCount, 'repairRevenue' => $repairRevenue, 'dailySales' => $dailySales,
             'categorySales' => $categorySales, 'topProducts' => $topProducts,

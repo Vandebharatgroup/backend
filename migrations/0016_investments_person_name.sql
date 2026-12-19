@@ -1,0 +1,1 @@
+ALTER TABLE investments ADD COLUMN person_name VARCHAR(255) DEFAULT NULL AFTER amount;
