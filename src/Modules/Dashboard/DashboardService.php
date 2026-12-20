@@ -77,9 +77,7 @@ class DashboardService
         $hasRange = $from || $to;
         $rangedSales = $hasRange ? array_values(array_filter($completedSales, fn($s) => $inRange($s['date']))) : $completedSales;
         $rangedPurchases = $hasRange ? array_values(array_filter($purchases, fn($p) => $inRange($p['date']))) : $purchases;
-        $rangedExpenses = $hasRange ? array_values(array_filter($expenses, fn($e) => $inRange($e['date']))) : $expenses;
         $rangedOtherIncome = $hasRange ? array_values(array_filter($otherIncome, fn($e) => $inRange($e['date']))) : $otherIncome;
-        $rangedInvestments = $hasRange ? array_values(array_filter($investments, fn($i) => $inRange($i['date']))) : $investments;
         $rangedPayments = $hasRange ? array_values(array_filter($paymentsAll, fn($p) => $inRange($p['date']))) : $paymentsAll;
 
         $sum = fn(array $rows, string $field) => array_reduce($rows, fn($acc, $r) => $acc + (float) $r[$field], 0.0);
@@ -93,9 +91,14 @@ class DashboardService
             return $acc + array_reduce($s['sale_items'], fn($a, $it) => $a + $sign * ((float) $it['qty'] * (float) $it['cost_price']), 0.0);
         }, 0.0);
         $grossProfit = $totalSales - $cogs;
-        $totalExpenses = $sum($rangedExpenses, 'amount');
         $otherIncomeTotal = $sum($rangedOtherIncome, 'amount');
-        $totalInvestment = $sum($rangedInvestments, 'amount');
+        // Investment is capital, not a period flow like sales - it accumulates
+        // and gets spent down over the business's whole life, so the
+        // Investments & Expenses section (below) always shows the full
+        // all-time totals/remaining-balance, ignoring the dashboard date
+        // range picker entirely (unlike every ranged figure above/below it).
+        $totalExpensesAllTime = $sum($expenses, 'amount');
+        $totalInvestmentAllTime = $sum($investments, 'amount');
 
         $deliveredRepairs = array_values(array_filter($repairs, fn($r) => $r['status'] === 'Delivered'));
         $rangedDeliveredRepairs = $hasRange
@@ -138,21 +141,22 @@ class DashboardService
             $bump($p['method'], (float) $p['amount'] * ($p['type'] === 'payment_in' ? 1 : -1));
         }
 
-        // Investments & Expenses: a separate cash picture (capital in/out,
-        // not sales) with its own per-method net, so it never bleeds into the
-        // sales-only methodDelta above.
+        // Investments & Expenses: a separate, always-all-time cash picture
+        // (capital in/out, not sales) with its own per-method remaining
+        // balance, so it never bleeds into the sales-only methodDelta above
+        // and never resets when the date range picker changes.
         $bizMethodDelta = ['Cash' => 0.0, 'UPI' => 0.0, 'Card' => 0.0, 'Bank Transfer' => 0.0];
         $bumpBiz = function (string $method, float $amount) use (&$bizMethodDelta, $normalizeMethod) {
             $m = $normalizeMethod($method);
             $bizMethodDelta[$m] = ($bizMethodDelta[$m] ?? 0.0) + $amount;
         };
-        foreach ($rangedExpenses as $e) {
+        foreach ($expenses as $e) {
             $bumpBiz($e['payment_method'], -(float) $e['amount']);
         }
-        foreach ($rangedOtherIncome as $o) {
+        foreach ($otherIncome as $o) {
             $bumpBiz($o['payment_method'], (float) $o['amount']);
         }
-        foreach ($rangedInvestments as $i) {
+        foreach ($investments as $i) {
             $bumpBiz($i['payment_method'], (float) $i['amount']);
         }
         $knownMethodOrder = ['Cash', 'UPI', 'Card', 'Bank Transfer'];
@@ -164,19 +168,16 @@ class DashboardService
         $cashAccount = null;
         foreach ($cashBank as $a) if ($a['type'] === 'cash') { $cashAccount = $a; break; }
         $cashOpening = $hasRange ? 0.0 : (float) ($cashAccount['balance'] ?? 0);
-        $bankOpening = $hasRange ? 0.0 : array_reduce($cashBank, fn($acc, $a) => $a['type'] !== 'cash' ? $acc + (float) $a['balance'] : $acc, 0.0);
 
         $cashInHand = $cashOpening + ($methodDelta['Cash'] ?? 0.0);
-        // Bank Balance is the real-world reconciled figure - unlike the
-        // sales-only methodBalances above, it includes Investment/Expense
-        // movement too, since that's real money that actually moved through
-        // the bank. Reported in the Investments & Expenses section, not
-        // alongside the sales-only Cash/UPI/Card/Bank Transfer cards.
-        $bankDelta = array_reduce(array_keys($methodDelta), function ($acc, $m) use ($methodDelta, $bizMethodDelta, $isCash) {
-            if ($isCash($m)) return $acc;
-            return $acc + $methodDelta[$m] + ($bizMethodDelta[$m] ?? 0.0);
+        // Bank Balance (Investments & Expenses section) = the remaining
+        // investment capital sitting in the non-cash methods right now -
+        // Total Investment minus Total Expenses (and plus Other Income) for
+        // UPI/Card/Bank Transfer. It is NOT combined with sales cash - that
+        // stays in methodBalances above, kept deliberately separate.
+        $bankBalance = array_reduce(array_keys($bizMethodDelta), function ($acc, $m) use ($bizMethodDelta, $isCash) {
+            return $isCash($m) ? $acc : $acc + $bizMethodDelta[$m];
         }, 0.0);
-        $bankBalance = $bankOpening + $bankDelta;
 
         // Every method actually seen in the data, in a stable display order
         // (the 3 known non-cash methods first, then anything unexpected).
@@ -232,7 +233,7 @@ class DashboardService
             'totalSales' => $totalSales, 'totalPurchases' => $totalPurchases, 'grossProfit' => $grossProfit,
             'netProfit' => $netProfit, 'stockValue' => $stockValue, 'cashInHand' => (float) $cashInHand,
             'bankBalance' => $bankBalance, 'methodBalances' => $methodBalances, 'receivables' => $receivables, 'payables' => $payables,
-            'totalExpenses' => $totalExpenses, 'otherIncome' => $otherIncomeTotal, 'totalInvestment' => $totalInvestment,
+            'totalExpenses' => $totalExpensesAllTime, 'otherIncome' => $otherIncomeTotal, 'totalInvestment' => $totalInvestmentAllTime,
             'investmentExpenseByMethod' => $investmentExpenseByMethod, 'lowStockCount' => count($lowStock),
             'lowStock' => CaseConvert::camelize(array_slice($lowStock, 0, 10)), 'pendingRepairs' => $pendingRepairs,
             'completedRepairs' => $completedRepairsCount, 'repairRevenue' => $repairRevenue, 'dailySales' => $dailySales,
