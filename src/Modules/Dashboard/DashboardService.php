@@ -121,15 +121,14 @@ class DashboardService
         $receivables = array_reduce($rangedSales, fn($acc, $s) => $acc + max((float) $s['remaining'], 0), 0.0);
         $payables = array_reduce($rangedPurchases, fn($acc, $p) => $acc + max((float) $p['remaining'], 0), 0.0);
 
-        // Cash in Hand / Bank Balance (and the per-method breakdown below) are
-        // a pure sales/repair cash position: any manually-entered opening
-        // balance (cash_bank_accounts, usually unset/0) plus the net of every
+        // Cash in Hand (and the per-method breakdown below) are a pure
+        // sales/repair cash position: any manually-entered opening balance
+        // (cash_bank_accounts, usually unset/0) plus the net of every
         // `payments` ledger row (sale, sale return, repair) for that method.
         // Expenses, Other Income and Investment are deliberately kept OUT of
         // this figure - they're business capital/overhead movements, not
         // mobile-sale cash, and are reported separately below.
         $normalizeMethod = fn($m) => trim((string) $m) !== '' ? trim((string) $m) : 'Cash';
-        $isCash = fn($method) => strcasecmp($normalizeMethod($method), 'Cash') === 0;
         // Seed the known methods at 0 so their cards always render, even with
         // no transactions yet on that method (matches Cash in Hand always showing).
         $methodDelta = ['Cash' => 0.0, 'UPI' => 0.0, 'Card' => 0.0, 'Bank Transfer' => 0.0];
@@ -141,28 +140,22 @@ class DashboardService
             $bump($p['method'], (float) $p['amount'] * ($p['type'] === 'payment_in' ? 1 : -1));
         }
 
-        // Investments & Expenses: a separate, always-all-time cash picture
-        // (capital in/out, not sales) with its own per-method remaining
-        // balance, so it never bleeds into the sales-only methodDelta above
-        // and never resets when the date range picker changes.
-        $bizMethodDelta = ['Cash' => 0.0, 'UPI' => 0.0, 'Card' => 0.0, 'Bank Transfer' => 0.0];
-        $bumpBiz = function (string $method, float $amount) use (&$bizMethodDelta, $normalizeMethod) {
-            $m = $normalizeMethod($method);
-            $bizMethodDelta[$m] = ($bizMethodDelta[$m] ?? 0.0) + $amount;
-        };
+        // Investments & Expenses: Remaining Balance is the single all-time
+        // Investment minus Expenses figure (not split by method, not mixed
+        // with sales cash in methodDelta above). The per-method cards next to
+        // it show each non-cash method's all-time Expenses only, so the user
+        // can see where the money actually went.
+        $remainingBalance = $totalInvestmentAllTime - $totalExpensesAllTime;
+        $expensesByMethod = ['UPI' => 0.0, 'Card' => 0.0, 'Bank Transfer' => 0.0];
         foreach ($expenses as $e) {
-            $bumpBiz($e['payment_method'], -(float) $e['amount']);
+            $m = $normalizeMethod($e['payment_method']);
+            if (array_key_exists($m, $expensesByMethod)) {
+                $expensesByMethod[$m] += (float) $e['amount'];
+            }
         }
-        foreach ($otherIncome as $o) {
-            $bumpBiz($o['payment_method'], (float) $o['amount']);
-        }
-        foreach ($investments as $i) {
-            $bumpBiz($i['payment_method'], (float) $i['amount']);
-        }
-        $knownMethodOrder = ['Cash', 'UPI', 'Card', 'Bank Transfer'];
-        $investmentExpenseByMethod = [];
-        foreach ($knownMethodOrder as $m) {
-            $investmentExpenseByMethod[] = ['method' => $m, 'net' => $bizMethodDelta[$m] ?? 0.0];
+        $expensesByMethodList = [];
+        foreach (['UPI', 'Card', 'Bank Transfer'] as $m) {
+            $expensesByMethodList[] = ['method' => $m, 'amount' => $expensesByMethod[$m]];
         }
 
         $cashAccount = null;
@@ -170,14 +163,6 @@ class DashboardService
         $cashOpening = $hasRange ? 0.0 : (float) ($cashAccount['balance'] ?? 0);
 
         $cashInHand = $cashOpening + ($methodDelta['Cash'] ?? 0.0);
-        // Bank Balance (Investments & Expenses section) = the remaining
-        // investment capital sitting in the non-cash methods right now -
-        // Total Investment minus Total Expenses (and plus Other Income) for
-        // UPI/Card/Bank Transfer. It is NOT combined with sales cash - that
-        // stays in methodBalances above, kept deliberately separate.
-        $bankBalance = array_reduce(array_keys($bizMethodDelta), function ($acc, $m) use ($bizMethodDelta, $isCash) {
-            return $isCash($m) ? $acc : $acc + $bizMethodDelta[$m];
-        }, 0.0);
 
         // Every method actually seen in the data, in a stable display order
         // (the 3 known non-cash methods first, then anything unexpected).
@@ -232,9 +217,9 @@ class DashboardService
             'todayPurchases' => $sum($todayPurchases, 'total'),
             'totalSales' => $totalSales, 'totalPurchases' => $totalPurchases, 'grossProfit' => $grossProfit,
             'netProfit' => $netProfit, 'stockValue' => $stockValue, 'cashInHand' => (float) $cashInHand,
-            'bankBalance' => $bankBalance, 'methodBalances' => $methodBalances, 'receivables' => $receivables, 'payables' => $payables,
+            'remainingBalance' => $remainingBalance, 'methodBalances' => $methodBalances, 'receivables' => $receivables, 'payables' => $payables,
             'totalExpenses' => $totalExpensesAllTime, 'otherIncome' => $otherIncomeTotal, 'totalInvestment' => $totalInvestmentAllTime,
-            'investmentExpenseByMethod' => $investmentExpenseByMethod, 'lowStockCount' => count($lowStock),
+            'expensesByMethod' => $expensesByMethodList, 'lowStockCount' => count($lowStock),
             'lowStock' => CaseConvert::camelize(array_slice($lowStock, 0, 10)), 'pendingRepairs' => $pendingRepairs,
             'completedRepairs' => $completedRepairsCount, 'repairRevenue' => $repairRevenue, 'dailySales' => $dailySales,
             'categorySales' => $categorySales, 'topProducts' => $topProducts,
